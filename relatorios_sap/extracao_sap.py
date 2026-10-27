@@ -205,10 +205,14 @@ button_avancar_senha = wait.until(
 
 button_avancar_senha.click()
 
-time.sleep(2)
-
-if driver.find_elements(By.ID, "i0118"):
-    raise RuntimeError("Senha recusada pelo SAP.")
+try:
+    wait.until(
+        EC.invisibility_of_element_located(
+            (By.ID, "i0118")
+        )
+    )
+except TimeoutException as erro:
+    raise RuntimeError("Senha recusada pelo SAP.") from erro
 
 
 # CONTINUAR CONECTADO
