@@ -360,12 +360,6 @@ class Aplicacao:
                     f"A {nome} deve usar o formato DD.MM.AAAA."
                 ) from erro
 
-            if data.date() > date.today():
-                campo.focus_set()
-                raise ValueError(
-                    f"A {nome} não pode ser posterior a hoje."
-                )
-
             valores.append(data)
 
         if valores[0] > valores[1]:

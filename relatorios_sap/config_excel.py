@@ -77,18 +77,31 @@ REMESSA_EXTRA = (
 
 def montar_caminho_relatorio(prefixo, horario, pasta):
 
-    if not REMESSA_EXTRA:
-        return pasta / f"{prefixo} {horario}.xlsx"
+    if REMESSA_EXTRA:
+        numero = 1
+
+        while True:
+            sufixo = (
+                "REMESSA EXTRA"
+                if numero == 1
+                else f"REMESSA EXTRA {numero}"
+            )
+            caminho = pasta / f"{prefixo} {sufixo}.xlsx"
+
+            if not caminho.exists():
+                return caminho
+
+            numero += 1
+
+    caminho_base = pasta / f"{prefixo} {horario}.xlsx"
+
+    if not caminho_base.exists():
+        return caminho_base
 
     numero = 1
 
     while True:
-        sufixo = (
-            "REMESSA EXTRA"
-            if numero == 1
-            else f"REMESSA EXTRA {numero}"
-        )
-        caminho = pasta / f"{prefixo} {sufixo}.xlsx"
+        caminho = pasta / f"{prefixo} {horario} {numero}.xlsx"
 
         if not caminho.exists():
             return caminho
