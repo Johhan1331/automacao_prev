@@ -15,6 +15,7 @@ from pathlib import Path
 from datetime import date, datetime
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.keys import Keys
+from selenium.common.exceptions import TimeoutException
 
 
 # ============================================================
@@ -502,13 +503,18 @@ def aguardar_resultado_sap(empresa, timeout=60):
             "return document.body.innerText.toLocaleLowerCase();"
         )
         if any(frase in texto for frase in frases_sem_dados):
+            print(
+                f"Nenhum resultado confirmado para a empresa {empresa} após "
+                f"{timeout} segundos. Considerando como ausência de documentos."
+            )
             return False
 
         time.sleep(0.5)
 
     caminho_captura = pasta_manha / (
-        f"ERRO_RESULTADO_SAP_{empresa}_{datetime.now():%Y%m%d_%H%M%S}.png"
-    )
+    f"DOCUMENTOS_NAO_ENCONTRADOS_SAP_{empresa}_"
+    f"{datetime.now():%Y%m%d_%H%M%S}.png"
+)
     try:
         driver.save_screenshot(str(caminho_captura))
         print(f"Captura da tela SAP salva em: {caminho_captura}")
@@ -759,7 +765,17 @@ print("Relatório executado!")
 # ============================================================
 
 def exportar_relatorio_1010():
-    if not aguardar_resultado_sap(EMPRESA, timeout=10):
+
+    try:
+        resultado = aguardar_resultado_sap(EMPRESA, timeout=5)
+
+    except TimeoutException:
+        resultado = False
+
+    if not resultado:
+        print("NÃO HÁ DOCUMENTOS NA EMPRESA 1010")
+        print("Aguardando 5 segundos antes de consultar a empresa 1013...")
+        time.sleep(5)
         return None
 
     area_resultado = None
@@ -806,8 +822,6 @@ def exportar_relatorio_1010():
 
 
 arquivo_exportado_1010 = exportar_relatorio_1010()
-if arquivo_exportado_1010 is None:
-    print("NÃO HÁ DOCUMENTOS NA EMPRESA 1010")
 
 if len(EMPRESAS) == 1:
     print(
@@ -986,10 +1000,14 @@ print("Relatório 1013 executado!")
 # ============================================================
 
 def exportar_relatorio_1013():
-    if not aguardar_resultado_sap("1013"):
-        print("NÃO HÁ DOCUMENTOS DISPONÍVEIS A SEREM LIBERADOS")
-        driver.quit()
-        raise SystemExit(0)
+    try:
+        resultado = aguardar_resultado_sap("1013", timeout=5)
+    except TimeoutException:
+        resultado = False
+
+    if not resultado:
+        print("NÃO HÁ DOCUMENTOS NA EMPRESA 1013")
+        return None
 
     area_resultado = None
     for locator in (

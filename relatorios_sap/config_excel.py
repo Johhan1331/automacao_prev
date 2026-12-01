@@ -362,6 +362,119 @@ def linhas_export_canonicas(planilha):
 
 
 # ============================================================
+# FUNÇÕES AUXILIARES
+# ============================================================
+
+LOTES_HISTORICOS_CACHE = {}
+
+
+def registro_1010_deve_ser_incluido(linha):
+    tipo_documento = str(linha[8]).strip()
+    origem = str(linha[9]).strip().upper()
+    return not (
+        tipo_documento == "79"
+        and origem != "PGBL"
+    )
+
+
+def obter_lotes_historicos(descricao):
+    if descricao in LOTES_HISTORICOS_CACHE:
+        return LOTES_HISTORICOS_CACHE[descricao]
+
+    lotes = set()
+    pasta_tipo = pasta_manha / descricao
+    arquivos_historicos = []
+
+    if descricao == "DEVOLUÇÃO IS":
+        arquivos_historicos.extend(
+            arquivo
+            for arquivo in pasta_manha.glob("RELATORIO SEG *.xlsx")
+            if not arquivo.name.startswith("~$")
+        )
+
+    if pasta_tipo.exists():
+        arquivos_historicos.extend(
+            arquivo
+            for arquivo in pasta_tipo.rglob("*.xlsx")
+            if not arquivo.name.startswith("~$")
+        )
+
+    for arquivo in arquivos_historicos:
+        workbook = None
+        try:
+            workbook = load_workbook(
+                arquivo,
+                read_only=True,
+                data_only=True
+            )
+            for planilha in workbook.worksheets:
+                if descricao == "DEVOLUÇÃO IS":
+                    for linha in planilha.iter_rows(
+                        min_row=2,
+                        min_col=9,
+                        max_col=15,
+                        values_only=True
+                    ):
+                        tipo_documento = str(linha[0]).strip()
+                        origem = str(linha[1]).strip().upper()
+                        lote = str(linha[6]).strip()
+                        if lote and (
+                            tipo_documento != "79"
+                            or origem == "PGBL"
+                        ):
+                            lotes.add(lote)
+                else:
+                    for linha in planilha.iter_rows(
+                        min_row=2,
+                        min_col=15,
+                        max_col=15,
+                        values_only=True
+                    ):
+                        if linha[0] is not None:
+                            lote = str(linha[0]).strip()
+                            if lote:
+                                lotes.add(lote)
+        except Exception as erro:
+            print(
+                f"Histórico ignorado: {arquivo.name} "
+                f"({type(erro).__name__})."
+            )
+        finally:
+            if workbook is not None:
+                workbook.close()
+
+    LOTES_HISTORICOS_CACHE[descricao] = lotes
+    return lotes
+
+
+def lote_eh_novo(lote, tipo_documento, empresa):
+    tipo_documento = str(tipo_documento).strip()
+    lote = str(lote).strip()
+
+    if empresa == "1010":
+        descricoes = {
+            "56": "PORTABILIDADE IS",
+            "62": "RESGATE IS",
+            "63": "RENDA IS",
+            "65": "DEVOLUÇÃO IS",
+            "79": "DEVOLUÇÃO IS",
+        }
+    else:
+        descricoes = {
+            "56": "PORTABILIDADE RG",
+            "62": "RESGATE RG",
+            "63": "RENDA RG",
+            "65": "DEVOLUÇÃO RG",
+        }
+
+    descricao = descricoes.get(tipo_documento)
+    if descricao is None:
+        return True
+
+    return lote not in obter_lotes_historicos(descricao)
+
+
+# ============================================================
 # CRIA RELATORIO SEG
 # ============================================================
 
@@ -541,14 +654,11 @@ def criar_tabela_dinamica(
             str(caminho_arquivo)
         )
 
-        planilha_excel = (
-            arquivo_excel.Worksheets("RESUMO")
-        )
+        planilha_excel = arquivo_excel.Worksheets(1)
+        nome_aba_dados = planilha_excel.Name
 
-        ultima_linha = planilha_excel.Cells(
-            planilha_excel.Rows.Count,
-            16
-        ).End(-4162).Row
+        ultima_linha = planilha_excel.UsedRange.Rows.Count
+        ultima_coluna = planilha_excel.UsedRange.Columns.Count
 
         if ultima_linha < 2:
             print(
@@ -575,7 +685,7 @@ def criar_tabela_dinamica(
         titulo.Font.Color = 255
 
         origem = (
-            f"'RESUMO'!R1C1:R{ultima_linha}C25"
+            f"'{nome_aba_dados}'!R1C1:R{ultima_linha}C{ultima_coluna}"
         )
 
         cache = arquivo_excel.PivotCaches().Create(
@@ -800,11 +910,10 @@ def obter_lotes_ja_extraidos(descricao):
                                 lotes.add(lote)
 
         except Exception as erro:
-            raise RuntimeError(
-                f"Não foi possível ler o histórico '{arquivo}'. "
-                "A verificação de lotes foi interrompida para evitar "
-                "reprocessamento duplicado."
-            ) from erro
+            print(
+                f"Histórico ignorado: {arquivo.name} "
+                f"({type(erro).__name__})."
+            )
 
         finally:
 
@@ -1159,7 +1268,43 @@ if arquivo_devolucao_is:
         arquivo_devolucao_is,
         "TabelaDinamicaDevolucaoIS"
     )
+    
+# ============================================================
+# ENCERRAR SE NÃO HOUVER EXPORT 1013
+# ============================================================
 
+if not arquivo_1013:
+
+    print()
+    print("[SEM DADOS] Empresa 1013 não possui export.")
+    print("Empresa 1010 processada normalmente.")
+    print("Configuração do Excel será encerrada.")
+
+    # FECHAR ARQUIVOS ABERTOS
+    try:
+        workbook_1010.close()
+    except Exception:
+        pass
+
+    try:
+        workbook_1013.close()
+    except Exception:
+        pass
+
+    try:
+        novo_arquivo.close()
+    except Exception:
+        pass
+
+    try:
+        novo_arquivo_1013.close()
+    except Exception:
+        pass
+
+    print()
+    print("PROCESSO DE CONFIGURAÇÃO DO EXCEL FINALIZADO.")
+
+    raise SystemExit(0)
 
 # ============================================================
 # TABELA DINAMICA 1013
@@ -1202,6 +1347,16 @@ for linha in range(
             column=coluna_tipo_1013
         ).value
     ).strip()
+
+    lote = str(
+        planilha_separacao_1013.cell(
+            row=linha,
+            column=coluna_lote_1013
+        ).value
+    ).strip()
+
+    if not lote_eh_novo(lote, tipo_documento, "1013"):
+        continue
 
     if tipo_documento == "56":
         tipo_56_1013.append(linha)
@@ -1461,7 +1616,6 @@ def criar_arquivo_tipo_1013(
     print(caminho_arquivo)
 
     return caminho_arquivo
-
 
 # ============================================================
 # TABELA DINAMICA DOS TIPOS 1013

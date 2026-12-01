@@ -185,47 +185,37 @@ class Aplicacao:
             text="Data inicial",
             style="Campo.TLabel"
         ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        
         ttk.Label(
             datas,
             text="Data final",
             style="Campo.TLabel"
         ).grid(row=0, column=1, sticky="w", padx=(8, 0))
-        self.data_inicial_entry = tk.Entry(
+        
+        self.data_inicial_entry = ttk.Entry(
             datas,
             textvariable=self.data_inicial,
-            width=18,
-            background="white",
-            foreground="black",
-            highlightthickness=1,
-            highlightbackground=COR_DESTAQUE,
-            highlightcolor=COR_DESTAQUE,
-            borderwidth=1,
-            relief="solid"
-        )
+            width=16
+)
+
         self.data_inicial_entry.grid(
             row=1,
             column=0,
             padx=(0, 8),
             pady=(2, 0)
-        )
-        self.data_final_entry = tk.Entry(
+)
+        self.data_final_entry = ttk.Entry(
             datas,
             textvariable=self.data_final,
-            width=18,
-            background="white",
-            foreground="black",
-            highlightthickness=1,
-            highlightbackground=COR_DESTAQUE,
-            highlightcolor=COR_DESTAQUE,
-            borderwidth=1,
-            relief="solid"
-        )
+            width=16
+)
+
         self.data_final_entry.grid(
             row=1,
             column=1,
             padx=(8, 0),
             pady=(2, 0)
-        )
+)
 
         ttk.Label(
             principal,
@@ -538,8 +528,10 @@ class Aplicacao:
                 saida = self._executar_script(etapa, ambiente)
                 if etapa.name == "extracao_sap.py":
                     texto_saida = "".join(saida)
-                    if "NÃO HÁ DOCUMENTOS DISPONÍVEIS A SEREM LIBERADOS" in texto_saida:
-                        empresas_sem_dados.update(empresas_selecionadas)
+                    if "NÃO HÁ DOCUMENTOS NA EMPRESA 1010" in texto_saida:
+                        empresas_sem_dados.add("1010")
+                    if "NÃO HÁ DOCUMENTOS NA EMPRESA 1013" in texto_saida:
+                        empresas_sem_dados.add("1013")
                     for empresa in ("1010", "1013"):
                         if f"[SEM DADOS] Empresa {empresa}:" in texto_saida:
                             empresas_sem_dados.add(empresa)
