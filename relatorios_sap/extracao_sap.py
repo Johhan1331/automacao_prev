@@ -1,8 +1,10 @@
+import atexit
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import (
+    ElementClickInterceptedException,
     ElementNotInteractableException,
     StaleElementReferenceException,
     TimeoutException,
@@ -10,7 +12,9 @@ from selenium.common.exceptions import (
 import time
 import os
 from pathlib import Path
-from datetime import date
+from datetime import date, datetime
+from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.common.keys import Keys
 
 
 # ============================================================
@@ -81,42 +85,83 @@ prefs = {
 options.add_experimental_option("prefs", prefs)
 
 
-def aguardar_download_exportacao(arquivos_anteriores, empresa, timeout=120):
+def capturar_estado_exports():
+    estado = {}
+    for arquivo in pasta_manha.glob("EXPORT_*.xlsx"):
+        try:
+            metadados = arquivo.stat()
+            estado[arquivo.name] = (
+                metadados.st_size,
+                metadados.st_mtime_ns
+            )
+        except FileNotFoundError:
+            continue
+    return estado
+
+
+def aguardar_download_exportacao(arquivos_anteriores, empresa, timeout=300):
     prazo = time.monotonic() + timeout
     nome_estavel = None
-    tamanho_anterior = None
+    assinatura_anterior = None
+    leituras_estaveis = 0
+    proximo_aviso = time.monotonic() + 10
+
+    print(
+        f"Aguardando download da empresa {empresa}; "
+        f"limite de espera: {timeout} segundos."
+    )
 
     while time.monotonic() < prazo:
-        arquivos_novos = [
-            arquivo
-            for arquivo in pasta_manha.glob("EXPORT_*.xlsx")
-            if arquivo.name not in arquivos_anteriores
-        ]
         downloads_parciais = list(
-            pasta_manha.glob("EXPORT_*.crdownload")
+            pasta_manha.glob("EXPORT*.crdownload")
         )
+        arquivos_atualizados = []
 
-        if arquivos_novos and not downloads_parciais:
-            arquivo = max(
-                arquivos_novos,
-                key=lambda item: item.stat().st_mtime
+        for arquivo in pasta_manha.glob("EXPORT_*.xlsx"):
+            try:
+                metadados = arquivo.stat()
+            except FileNotFoundError:
+                continue
+
+            assinatura = (metadados.st_size, metadados.st_mtime_ns)
+            if arquivos_anteriores.get(arquivo.name) != assinatura:
+                arquivos_atualizados.append((arquivo, assinatura))
+
+        if arquivos_atualizados and not downloads_parciais:
+            arquivo, assinatura_atual = max(
+                arquivos_atualizados,
+                key=lambda item: item[0].stat().st_mtime_ns
             )
-            tamanho_atual = arquivo.stat().st_size
-
-            if arquivo.name == nome_estavel and tamanho_atual == tamanho_anterior:
-                return arquivo
-
-            nome_estavel = arquivo.name
-            tamanho_anterior = tamanho_atual
+            if (
+                arquivo.name == nome_estavel
+                and assinatura_atual == assinatura_anterior
+            ):
+                leituras_estaveis += 1
+                if leituras_estaveis >= 2:
+                    return arquivo
+            else:
+                nome_estavel = arquivo.name
+                assinatura_anterior = assinatura_atual
+                leituras_estaveis = 0
         else:
             nome_estavel = None
-            tamanho_anterior = None
+            assinatura_anterior = None
+            leituras_estaveis = 0
+
+        if time.monotonic() >= proximo_aviso:
+            decorrido = timeout - max(0, int(prazo - time.monotonic()))
+            print(
+                f"Download da empresa {empresa} ainda não concluiu "
+                f"({decorrido}s decorridos)."
+            )
+            proximo_aviso = time.monotonic() + 10
 
         time.sleep(1)
 
     raise TimeoutException(
         f"Download do arquivo da empresa {empresa} não foi concluído "
-        f"em {timeout} segundos."
+        f"em {timeout} segundos. Arquivos parciais: "
+        f"{[arquivo.name for arquivo in downloads_parciais]}"
     )
 
 
@@ -124,8 +169,74 @@ driver = webdriver.Chrome(options=options)
 wait = WebDriverWait(driver, 20)
 
 
-def enviar_valor(campo, valor, campo_id):
-    for tentativa in range(2):
+def fechar_driver_ao_encerrar():
+    try:
+        driver.quit()
+    except Exception:
+        pass
+
+
+atexit.register(fechar_driver_ao_encerrar)
+
+
+def clicar_sap(locator, descricao, timeout=30):
+    locators = locator if isinstance(locator, list) else [locator]
+    prazo = time.monotonic() + timeout
+    ultimo_erro = None
+
+    while time.monotonic() < prazo:
+        try:
+            elementos = []
+            for seletor in locators:
+                try:
+                    elementos.extend(driver.find_elements(*seletor))
+                except StaleElementReferenceException:
+                    continue
+
+            botao = next(
+                (
+                    elemento for elemento in elementos
+                    if elemento.is_displayed()
+                    and elemento.is_enabled()
+                ),
+                None
+            )
+
+            if botao is None:
+                raise TimeoutException(
+                    f"Elemento '{descricao}' ainda não está disponível."
+                )
+
+            driver.execute_script(
+                "arguments[0].scrollIntoView({block: 'center'});",
+                botao
+            )
+            try:
+                botao.click()
+            except (
+                ElementClickInterceptedException,
+                ElementNotInteractableException,
+            ):
+                driver.execute_script("arguments[0].click();", botao)
+
+            return
+        except (
+            ElementClickInterceptedException,
+            ElementNotInteractableException,
+            StaleElementReferenceException,
+            TimeoutException,
+        ) as erro:
+            ultimo_erro = erro
+            time.sleep(0.5)
+
+    raise TimeoutException(
+        f"Não foi possível clicar em '{descricao}' no SAP após "
+        f"{timeout} segundos."
+    ) from ultimo_erro
+
+
+def enviar_valor(valor, campo_id):
+    for tentativa in range(3):
         try:
             campo = wait.until(
                 EC.element_to_be_clickable((By.ID, campo_id))
@@ -134,18 +245,283 @@ def enviar_valor(campo, valor, campo_id):
                 "arguments[0].scrollIntoView({block: 'center'});",
                 campo
             )
-            campo.click()
+            try:
+                campo.click()
+            except ElementClickInterceptedException:
+                driver.execute_script(
+                    "arguments[0].click();",
+                    campo
+                )
             campo.send_keys(valor)
             return
         except (
+            ElementClickInterceptedException,
             ElementNotInteractableException,
             StaleElementReferenceException,
             TimeoutException,
         ):
-            if tentativa == 0:
-                time.sleep(1)
+            if tentativa < 2:
+                time.sleep(0.5)
                 continue
             raise
+
+
+def clicar_quando_sap_pronto(locator):
+    for tentativa in range(3):
+        try:
+            try:
+                WebDriverWait(driver, 90, poll_frequency=0.5).until(
+                    EC.invisibility_of_element_located(
+                        (By.ID, "urPopupWindowBlockLayer")
+                    )
+                )
+            except TimeoutException as erro:
+                caminho_captura = pasta_manha / (
+                    f"ERRO_SAP_BLOQUEADO_{datetime.now():%Y%m%d_%H%M%S}.png"
+                )
+                try:
+                    driver.save_screenshot(str(caminho_captura))
+                    print(
+                        "Captura do SAP bloqueado salva em: "
+                        f"{caminho_captura}"
+                    )
+                    textos_dialogo = driver.execute_script(
+                        "return Array.from(document.querySelectorAll("
+                        "'[role=dialog], .urPopupWindow'"
+                        ")).filter(elemento => elemento.getClientRects().length)"
+                        ".map(elemento => elemento.innerText.trim())"
+                        ".filter(Boolean).join('\\n---\\n').slice(0, 2000);"
+                    )
+                    if textos_dialogo:
+                        print(f"Texto do diálogo SAP: {textos_dialogo}")
+                except Exception as erro_captura:
+                    print(
+                        "Não foi possível registrar a tela do SAP: "
+                        f"{erro_captura}"
+                    )
+                raise TimeoutException(
+                    "O SAP manteve a camada de bloqueio ativa por 90 segundos. "
+                    "Consulte a captura de tela e o texto de diálogo registrados."
+                ) from erro
+
+            botao = wait.until(
+                EC.element_to_be_clickable(locator)
+            )
+
+            botao.click()
+            return
+        except (
+            ElementClickInterceptedException,
+            StaleElementReferenceException,
+        ):
+            if tentativa == 2:
+                raise
+            time.sleep(0.5)
+
+
+def marcar_bloqueio_compensacao():
+    locator = (
+        By.CSS_SELECTOR,
+        'span[role="radio"][aria-label="Bloqueio de Compensação"]'
+    )
+
+    try:
+        WebDriverWait(driver, 30, poll_frequency=0.5).until(
+            EC.invisibility_of_element_located(
+                (By.ID, "urPopupWindowBlockLayer")
+            )
+        )
+    except TimeoutException:
+        time.sleep(2)
+
+    for tentativa in range(5):
+        try:
+            radio = wait.until(
+                EC.visibility_of_element_located(locator)
+            )
+            if radio.get_attribute("aria-checked") == "true":
+                print("Bloqueio de Compensação confirmado como marcado.")
+                return
+
+            driver.execute_script("arguments[0].click();", radio)
+            WebDriverWait(driver, 30, poll_frequency=0.25).until(
+                lambda driver_atual: driver_atual.find_element(
+                    *locator
+                ).get_attribute("aria-checked") == "true"
+            )
+            print("Bloqueio de Compensação confirmado como marcado.")
+            return
+        except StaleElementReferenceException:
+            if tentativa == 4:
+                raise
+            time.sleep(0.5)
+        except TimeoutException as erro:
+            estado = "não confirmado"
+            try:
+                radio = driver.find_element(*locator)
+                estado = str(radio.get_attribute("aria-checked"))
+            except Exception:
+                pass
+            raise RuntimeError(
+                "Não foi possível confirmar a seleção de Bloqueio de "
+                f"Compensação no SAP (aria-checked={estado}). "
+                "A consulta foi interrompida para evitar um relatório "
+                "com filtro incorreto."
+            ) from erro
+
+
+def aguardar_campo_sap(locator, descricao):
+    locators = locator if isinstance(locator, list) else [locator]
+
+    def localizar_campo(driver_atual):
+        for seletor in locators:
+            try:
+                for elemento in driver_atual.find_elements(*seletor):
+                    if elemento.is_displayed() and elemento.is_enabled():
+                        return elemento
+            except StaleElementReferenceException:
+                continue
+        return False
+
+    try:
+        return WebDriverWait(
+            driver,
+            60,
+            poll_frequency=0.5
+        ).until(localizar_campo)
+    except TimeoutException as erro:
+        caminho_captura = pasta_manha / (
+            f"ERRO_CAMPO_SAP_{datetime.now():%Y%m%d_%H%M%S}.png"
+        )
+        try:
+            driver.save_screenshot(str(caminho_captura))
+            texto_tela = driver.execute_script(
+                "return document.body.innerText.slice(0, 2000);"
+            )
+            controles_visiveis = driver.execute_script(
+                "return Array.from(document.querySelectorAll("
+                "\"input, textarea, [role='textbox']\""
+                ")).filter(elemento => elemento.getClientRects().length)"
+                ".map(elemento => elemento.outerHTML.slice(0, 500))"
+                ".slice(0, 30).join('\\n');"
+            )
+            print(f"Campo SAP não localizado: {descricao}")
+            print(f"URL atual: {driver.current_url}")
+            print(f"Captura da tela salva em: {caminho_captura}")
+            if texto_tela:
+                print(f"Texto visível na tela SAP: {texto_tela}")
+            if controles_visiveis:
+                print(f"Controles visíveis SAP: {controles_visiveis}")
+        except Exception as erro_captura:
+            print(f"Não foi possível registrar a tela do SAP: {erro_captura}")
+        raise TimeoutException(
+            f"O campo '{descricao}' não apareceu no SAP em 60 segundos. "
+            "Consulte a captura e o texto da tela registrados."
+        ) from erro
+
+
+def preencher_campo_sap(locator, valor, descricao, timeout=30):
+    locators = locator if isinstance(locator, list) else [locator]
+
+    def localizar_campo(driver_atual):
+        for seletor in locators:
+            try:
+                for elemento in driver_atual.find_elements(*seletor):
+                    if elemento.is_displayed() and elemento.is_enabled():
+                        return elemento
+            except StaleElementReferenceException:
+                continue
+        return False
+
+    ultimo_erro = None
+
+    for tentativa in range(3):
+        try:
+            campo = WebDriverWait(
+                driver,
+                timeout,
+                poll_frequency=0.25
+            ).until(localizar_campo)
+            driver.execute_script(
+                "arguments[0].scrollIntoView({block: 'center'});",
+                campo
+            )
+            campo.click()
+            campo.clear()
+            campo.send_keys(valor)
+            WebDriverWait(driver, 5, poll_frequency=0.25).until(
+                lambda driver_atual: (
+                    (campo_atual := localizar_campo(driver_atual))
+                    and campo_atual.get_attribute("value") == str(valor)
+                )
+            )
+            print(f"Campo {descricao} preenchido e conferido.")
+            return
+        except (
+            ElementClickInterceptedException,
+            ElementNotInteractableException,
+            StaleElementReferenceException,
+            TimeoutException,
+        ) as erro:
+            ultimo_erro = erro
+            if tentativa < 2:
+                time.sleep(0.5)
+
+    raise TimeoutException(
+        f"Não foi possível preencher e confirmar o campo '{descricao}'."
+    ) from ultimo_erro
+
+
+def aguardar_resultado_sap(empresa, timeout=60):
+    locator_visualizacao = (
+        By.CSS_SELECTOR,
+        'div[role="button"][title="Visualização (Ctrl+Shift+F10)"]'
+    )
+    frases_sem_dados = (
+        "nenhum dado",
+        "nenhum registro",
+        "nenhum resultado",
+        "não existem dados",
+        "nao existem dados",
+        "não foram encontrados dados",
+        "nao foram encontrados dados",
+        "não foram encontrados registros",
+        "nao foram encontrados registros",
+    )
+    prazo = time.monotonic() + timeout
+
+    while time.monotonic() < prazo:
+        try:
+            botoes = driver.find_elements(*locator_visualizacao)
+            if any(botao.is_displayed() and botao.is_enabled() for botao in botoes):
+                return True
+        except StaleElementReferenceException:
+            pass
+
+        texto = driver.execute_script(
+            "return document.body.innerText.toLocaleLowerCase();"
+        )
+        if any(frase in texto for frase in frases_sem_dados):
+            return False
+
+        time.sleep(0.5)
+
+    caminho_captura = pasta_manha / (
+        f"ERRO_RESULTADO_SAP_{empresa}_{datetime.now():%Y%m%d_%H%M%S}.png"
+    )
+    try:
+        driver.save_screenshot(str(caminho_captura))
+        print(f"Captura da tela SAP salva em: {caminho_captura}")
+        print(f"URL atual do SAP: {driver.current_url}")
+    except Exception as erro_captura:
+        print(f"Não foi possível registrar a tela do SAP: {erro_captura}")
+
+    raise TimeoutException(
+        f"O SAP não apresentou a tela de resultados nem uma mensagem "
+        f"explícita de ausência de dados para a empresa {empresa} "
+        f"em {timeout} segundos."
+    )
+
 
 driver.maximize_window()
 
@@ -159,86 +535,89 @@ driver.execute_script("document.body.style.zoom='60%'")
 # ============================================================
 # LOGIN SAP
 # ============================================================
-button_avancar = driver.find_element(
-    By.CLASS_NAME,
-    "urBtnCnt"
+clicar_sap(
+    (By.CLASS_NAME, "urBtnCnt"),
+    "avançar na tela inicial"
 )
-
-time.sleep(2)
-button_avancar.click()
-
-
-# E-MAIL
-input_email = wait.until(
-    EC.presence_of_element_located(
-        (By.ID, "i0116")
-    )
-)
-
-input_email.send_keys(email)
-
-
-# AVANÇAR E-MAIL
-button_avancar_email = wait.until(
-    EC.element_to_be_clickable(
-        (By.ID, "idSIButton9")
-    )
-)
-
-button_avancar_email.click()
-
-
-# SENHA
-input_senha = wait.until(
-    EC.element_to_be_clickable(
-        (By.ID, "i0118")
-    )
-)
-
-input_senha.send_keys(senha)
-
-button_avancar_senha = wait.until(
-    EC.element_to_be_clickable(
-        (By.ID, "idSIButton9")
-    )
-)
-
-button_avancar_senha.click()
 
 try:
-    wait.until(
-        EC.invisibility_of_element_located(
-            (By.ID, "i0118")
+    estado_login = WebDriverWait(driver, 30).until(
+        EC.any_of(
+            EC.element_to_be_clickable((By.ID, "i0116")),
+            EC.element_to_be_clickable((By.ID, "i0118")),
+            EC.element_to_be_clickable((
+                By.CSS_SELECTOR,
+                'a[href*="sap-ui2-tcode=ZCD011"]'
+            ))
         )
     )
 except TimeoutException as erro:
-    raise RuntimeError("Senha recusada pelo SAP.") from erro
-
-
-# CONTINUAR CONECTADO
-button_sim = wait.until(
-    EC.element_to_be_clickable(
-        (By.ID, "idSIButton9")
+    print(
+        "Não foi possível identificar a tela de autenticação do SAP. "
+        f"Título: {driver.title!r}; URL: {driver.current_url}"
     )
-)
+    caminho_captura = pasta_manha / (
+        f"ERRO_LOGIN_{datetime.now():%Y%m%d_%H%M%S}.png"
+    )
+    try:
+        driver.save_screenshot(str(caminho_captura))
+        print(f"Captura da tela salva em: {caminho_captura}")
+    except Exception as erro_captura:
+        print(f"Não foi possível salvar a captura: {erro_captura}")
+    raise RuntimeError(
+        "O portal não apresentou o campo de e-mail, o campo de senha "
+        "nem a página inicial do SAP. Consulte o título, a URL e a captura "
+        "registrados acima."
+    ) from erro
 
-button_sim.click()
+if estado_login.get_attribute("id") == "i0116":
+    input_email = estado_login
+    input_email.send_keys(email)
+
+    clicar_sap(
+        (By.ID, "idSIButton9"),
+        "avançar após informar o e-mail"
+    )
+
+    estado_login = wait.until(
+        EC.element_to_be_clickable((By.ID, "i0118"))
+    )
+
+if estado_login.get_attribute("id") == "i0118":
+    input_senha = estado_login
+    input_senha.send_keys(senha)
+
+    clicar_sap(
+        (By.ID, "idSIButton9"),
+        "avançar após informar a senha"
+    )
+
+    try:
+        wait.until(
+            EC.invisibility_of_element_located((By.ID, "i0118"))
+        )
+    except TimeoutException as erro:
+        raise RuntimeError("Senha recusada pelo SAP.") from erro
+
+    clicar_sap(
+        (By.ID, "idSIButton9"),
+        "confirmar sessão autenticada"
+    )
+else:
+    print("Sessão SAP já autenticada; seguindo sem novo login.")
 
 
 # ============================================================
 # ABRIR ZCD011 - EMPRESA 1010
 # ============================================================
 
-app = wait.until(
-    EC.element_to_be_clickable(
-        (
-            By.CSS_SELECTOR,
-            'a[href*="sap-ui2-tcode=ZCD011"]'
-        )
-    )
+clicar_sap(
+    (
+        By.CSS_SELECTOR,
+        'a[href*="sap-ui2-tcode=ZCD011"]'
+    ),
+    "abrir transação ZCD011"
 )
-
-app.click()
 
 wait.until(
     EC.frame_to_be_available_and_switch_to_it(
@@ -254,111 +633,73 @@ driver.execute_script(
 # ============================================================
 # PREENCHER PARÂMETROS
 # ============================================================
-
-empresa = wait.until(
-    EC.presence_of_element_located(
+preencher_campo_sap(
+    [
+        (By.CSS_SELECTOR, 'input[title="Empresa"]'),
+        (By.CSS_SELECTOR, 'input[aria-label*="Empresa"]'),
         (
-            By.CSS_SELECTOR,
-            'input[title="Empresa"]'
-        )
-    )
+            By.XPATH,
+            "//*[self::label or self::span][normalize-space(.)='Empresa:' "
+            "or normalize-space(.)='Empresa:*' or normalize-space(.)='Empresa']"
+            "/following::*[self::input or @role='textbox'][1]"
+        ),
+    ],
+    EMPRESA,
+    f"Empresa {EMPRESA}"
 )
 
-empresa.clear()
-empresa.send_keys(EMPRESA)
-
-print(f"Empresa {EMPRESA} preenchida!")
-
-
-tipo_documento = wait.until(
-    EC.presence_of_element_located(
+preencher_campo_sap(
+    [
+        (By.CSS_SELECTOR, 'input[title="Tipo de documento"]'),
+        (By.CSS_SELECTOR, 'input[aria-label*="Tipo de Documento"]'),
         (
-            By.CSS_SELECTOR,
-            'input[title="Tipo de documento"]'
-        )
-    )
+            By.XPATH,
+            "//*[self::label or self::span][normalize-space(.)='Tipo de Documento:' "
+            "or normalize-space(.)='Tipo de Documento:*' "
+            "or normalize-space(.)='Tipo de documento:']"
+            "/following::*[self::input or @role='textbox'][1]"
+        ),
+    ],
+    "56",
+    "Tipo de Documento"
 )
 
-tipo_documento.clear()
-tipo_documento.send_keys("56")
 
-print("Tipo de documento preenchido!")
-
-
-time.sleep(1.5)
-
-
-data_inicial = wait.until(
-    EC.presence_of_element_located(
-        (
-            By.CSS_SELECTOR,
-            'input[lsdata*="S_BUDAT-LOW"]'
-        )
-    )
+preencher_campo_sap(
+    (By.CSS_SELECTOR, 'input[lsdata*="S_BUDAT-LOW"]'),
+    DATA_INICIAL,
+    "Data inicial"
 )
 
-data_inicial.clear()
-data_inicial.send_keys(DATA_INICIAL)
 
-print("Data inicial preenchida!")
-time.sleep(1.5)
-
-data_final = wait.until(
-    EC.presence_of_element_located(
-        (
-            By.CSS_SELECTOR,
-            'input[lsdata*="S_BUDAT-HIGH"]'
-        )
-    )
+preencher_campo_sap(
+    (By.CSS_SELECTOR, 'input[lsdata*="S_BUDAT-HIGH"]'),
+    DATA_FINAL,
+    "Data final"
 )
 
-data_final.clear()
-data_final.send_keys(DATA_FINAL)
 
-print("Data final preenchida!")
-time.sleep(1.5)
-
-vencimento_inicial = wait.until(
-    EC.presence_of_element_located(
-        (
-            By.CSS_SELECTOR,
-            'input[lsdata*="S_FAEDN-LOW"]'
-        )
-    )
+preencher_campo_sap(
+    (By.CSS_SELECTOR, 'input[lsdata*="S_FAEDN-LOW"]'),
+    DATA_INICIAL,
+    "Vencimento inicial"
 )
 
-vencimento_inicial.clear()
-vencimento_inicial.send_keys(DATA_INICIAL)
 
-print("Vencimento inicial preenchido!")
-time.sleep(1.5)
-
-vencimento_final = wait.until(
-    EC.presence_of_element_located(
-        (
-            By.CSS_SELECTOR,
-            'input[lsdata*="S_FAEDN-HIGH"]'
-        )
-    )
+preencher_campo_sap(
+    (By.CSS_SELECTOR, 'input[lsdata*="S_FAEDN-HIGH"]'),
+    DATA_FINAL,
+    "Vencimento final"
 )
-
-vencimento_final.clear()
-vencimento_final.send_keys(DATA_FINAL)
-
-print("Vencimento final preenchido!")
 
 
 # ============================================================
 # SELEÇÃO MÚLTIPLA
 # ============================================================
-
-botao_selecao_multipla = wait.until(
-    EC.element_to_be_clickable(
-        (By.ID, "M0:46:::19:78")
-    )
+clicar_sap(
+    (By.ID, "M0:46:::19:78"),
+    "abrir seleção múltipla de tipos de documento"
 )
-
-botao_selecao_multipla.click()
 
 tipos_documento = (
     ["62", "65", "79", "63"]
@@ -373,23 +714,7 @@ for i, valor in enumerate(tipos_documento):
         f"M1:46:1:2B256:1[{i + 2},2]_c"
     )
 
-    campo = wait.until(
-        EC.element_to_be_clickable(
-            (By.ID, campo_id)
-        )
-    )
-
-    campo.click()
-
-    time.sleep(1)
-
-    campo = wait.until(
-        EC.element_to_be_clickable(
-            (By.ID, campo_id)
-        )
-    )
-
-    enviar_valor(campo, valor, campo_id)
+    enviar_valor(valor, campo_id)
 
     print(
         f"Tipo {valor} preenchido!"
@@ -397,80 +722,34 @@ for i, valor in enumerate(tipos_documento):
 
 
 # TRANSFERIR
-botao_transferir = wait.until(
-    EC.element_to_be_clickable(
-        (
-            By.CSS_SELECTOR,
-            'div[role="button"][title="Transferir (F8)"]'
-        )
-    )
+
+clicar_sap(
+    (
+        By.CSS_SELECTOR,
+        'div[role="button"][title="Transferir (F8)"]'
+    ),
+    "transferir tipos de documento"
 )
 
-botao_transferir.click()
 print("Tipos de documento transferidos!")
+
+
 # ============================================================
 # BLOQUEIO DE COMPENSAÇÃO
 # ============================================================
 
-time.sleep(2)
-while True:
-
-    try:
-
-        radio = wait.until(
-            EC.element_to_be_clickable(
-                (
-                    By.CSS_SELECTOR,
-                    'span[role="radio"][aria-label="Bloqueio de Compensação"]'
-                )
-            )
-        )
-
-        driver.execute_script(
-            "arguments[0].click();",
-            radio
-        )
-
-        print(
-            "Bloqueio de Compensação marcado!"
-        )
-
-        break
-
-    except StaleElementReferenceException:
-
-        print(
-            "SAP atualizou o elemento. "
-            "Localizando Bloqueio novamente..."
-        )
+marcar_bloqueio_compensacao()
 
 
 # ============================================================
 # EXECUTAR RELATÓRIO
 # ============================================================
-while True:
-
-    try:
-
-        botao_executar = wait.until(
-            EC.element_to_be_clickable(
-                (
-                    By.CSS_SELECTOR,
-                    'div[role="button"][title=" (F8)"]'
-                )
-            )
-        )
-
-        botao_executar.click()
-
-        break
-
-    except StaleElementReferenceException:
-
-        print(
-            "SAP atualizou a tela. "
-            "Localizando o botão novamente..."
-        )
+clicar_quando_sap_pronto(
+    (
+        By.CSS_SELECTOR,
+        'div[role="button"][title=" (F8)"]'
+    )
+)
 
 
 print("Relatório executado!")
@@ -480,103 +759,55 @@ print("Relatório executado!")
 # ============================================================
 
 def exportar_relatorio_1010():
-    botao_visualizacao = WebDriverWait(driver, 5).until(
-        EC.element_to_be_clickable(
-            (
-                By.CSS_SELECTOR,
-                'div[role="button"][title="Visualização (Ctrl+Shift+F10)"]'
-            )
-        )
-    )
-    botao_visualizacao.click()
-    print("Modo de exibição aberto!")
+    if not aguardar_resultado_sap(EMPRESA, timeout=10):
+        return None
 
-    time.sleep(2)
-    while True:
-
-        try:
-
-            botao_file_local = wait.until(
-                EC.element_to_be_clickable(
-                    (
-                        By.CSS_SELECTOR,
-                        'div[role="button"][title="File local... (Ctrl+Shift+F9)"]'
-                    )
-                )
-            )
-            botao_file_local.click()
-
+    area_resultado = None
+    for locator in (
+        (By.CSS_SELECTOR, "table, [role='grid'], [role='row']"),
+        (By.CSS_SELECTOR, "body"),
+    ):
+        for elemento in driver.find_elements(*locator):
+            try:
+                if elemento.is_displayed() and elemento.is_enabled():
+                    area_resultado = elemento
+                    break
+            except StaleElementReferenceException:
+                continue
+        if area_resultado is not None:
             break
 
-        except StaleElementReferenceException:
+    if area_resultado is None:
+        raise RuntimeError("Não foi possível localizar o resultado da empresa 1010.")
 
-            print(
-                "SAP atualizou a barra. "
-                "Localizando File local novamente..."
-            )
-
-
-    print("Menu de exportação aberto!")
+    ActionChains(driver).move_to_element(area_resultado).context_click().perform()
     time.sleep(1)
 
-    planilha = wait.until(
-        EC.element_to_be_clickable(
-            (
-                By.CSS_SELECTOR,
-                'span[role="radio"][aria-label="Planilha eletrônica"]'
-            )
-        )
-    )
-    planilha.click()
-    print("Planilha eletrônica selecionada!")
+    elemento_ativo = driver.switch_to.active_element
+    elemento_ativo.send_keys(Keys.ARROW_UP)
+    time.sleep(0.5)
 
-    botao_avancar_exportacao = wait.until(
-        EC.element_to_be_clickable(
-            (
-                By.CSS_SELECTOR,
-                'div[role="button"][title="Avançar (Entrada)"]'
-            )
-        )
-    )
-    botao_avancar_exportacao.click()
-    print("Avançar clicado!")
+    for descricao in (
+        "confirmar Planilha eletrônica",
+        "avançar exportação",
+        "confirmar download",
+    ):
+        elemento_ativo = driver.switch_to.active_element
+        elemento_ativo.send_keys(Keys.ENTER)
+        time.sleep(3)
 
-    botao_exportar = wait.until(
-        EC.element_to_be_clickable(
-            (
-                By.CSS_SELECTOR,
-                'div[role="button"][title="Exportar dados (Shift+F8)"]'
-            )
-        )
-    )
-    botao_exportar.click()
-    print("Exportar para... clicado!")
-
-    botao_ok = wait.until(
-        EC.element_to_be_clickable(
-            (By.ID, "UpDownDialogChoose")
-        )
-    )
-    arquivos_anteriores = {
-        arquivo.name
-        for arquivo in pasta_manha.glob("EXPORT_*.xlsx")
-    }
-    botao_ok.click()
-    print("OK clicado!")
+    arquivos_anteriores = capturar_estado_exports()
     arquivo_exportado = aguardar_download_exportacao(
         arquivos_anteriores,
         EMPRESA
     )
     print(f"Download concluído: {arquivo_exportado.name}")
+    return arquivo_exportado
 
 
-try:
-    exportar_relatorio_1010()
-except TimeoutException:
-    print(
-        f"[SEM DADOS] Empresa {EMPRESA}: SAP não apresentou resultados; "
-        "seguindo sem exportação."
-    )
+arquivo_exportado_1010 = exportar_relatorio_1010()
+if arquivo_exportado_1010 is None:
+    print("NÃO HÁ DOCUMENTOS NA EMPRESA 1010")
 
 if len(EMPRESAS) == 1:
     print(
@@ -592,28 +823,22 @@ if len(EMPRESAS) == 1:
 
 driver.switch_to.default_content()
 
-botao_inicio = wait.until(
-    EC.element_to_be_clickable(
-        (By.ID, "shell-header-logo")
-    )
+clicar_sap(
+    (By.ID, "shell-header-logo"),
+    "voltar à página inicial SAP"
 )
-
-botao_inicio.click()
 print("Página inicial aberta!")
 
 # ============================================================
 # ABRIR ZCD011 NOVAMENTE - EMPRESA 1013
 # ============================================================
-app = wait.until(
-    EC.element_to_be_clickable(
-        (
-            By.CSS_SELECTOR,
-            'a[href*="sap-ui2-tcode=ZCD011"]'
-        )
-    )
+clicar_sap(
+    (
+        By.CSS_SELECTOR,
+        'a[href*="sap-ui2-tcode=ZCD011"]'
+    ),
+    "reabrir transação ZCD011"
 )
-
-app.click()
 
 wait.until(
     EC.frame_to_be_available_and_switch_to_it(
@@ -627,124 +852,80 @@ driver.execute_script(
 
 print("ZCD011 aberto novamente!")
 
+
 # ============================================================
 # PREENCHER PARÂMETROS - EMPRESA 1013
 # ============================================================
 
-empresa = wait.until(
-    EC.presence_of_element_located(
+preencher_campo_sap(
+    [
+        (By.CSS_SELECTOR, 'input[title="Empresa"]'),
+        (By.CSS_SELECTOR, 'input[aria-label*="Empresa"]'),
         (
-            By.CSS_SELECTOR,
-            'input[title="Empresa"]'
-        )
-    )
+            By.XPATH,
+            "//*[self::label or self::span][normalize-space(.)='Empresa:' "
+            "or normalize-space(.)='Empresa:*' or normalize-space(.)='Empresa']"
+            "/following::*[self::input or @role='textbox'][1]"
+        ),
+    ],
+    "1013",
+    "Empresa 1013"
 )
 
-empresa.clear()
-empresa.send_keys("1013")
 
-print("Empresa 1013 preenchida!")
-time.sleep(1.5)
-
-tipo_documento = wait.until(
-    EC.presence_of_element_located(
+preencher_campo_sap(
+    [
+        (By.CSS_SELECTOR, 'input[title="Tipo de documento"]'),
+        (By.CSS_SELECTOR, 'input[aria-label*="Tipo de Documento"]'),
         (
-            By.CSS_SELECTOR,
-            'input[title="Tipo de documento"]'
-        )
-    )
+            By.XPATH,
+            "//*[self::label or self::span][normalize-space(.)='Tipo de Documento:' "
+            "or normalize-space(.)='Tipo de Documento:*' "
+            "or normalize-space(.)='Tipo de documento:']"
+            "/following::*[self::input or @role='textbox'][1]"
+        ),
+    ],
+    "56",
+    "Tipo de Documento"
 )
 
-tipo_documento.clear()
-tipo_documento.send_keys("56")
 
-print("Tipo de documento preenchido!")
-time.sleep(1.5)
-
-
-data_inicial = wait.until(
-    EC.presence_of_element_located(
-        (
-            By.CSS_SELECTOR,
-            'input[lsdata*="S_BUDAT-LOW"]'
-        )
-    )
+preencher_campo_sap(
+    (By.CSS_SELECTOR, 'input[lsdata*="S_BUDAT-LOW"]'),
+    DATA_INICIAL,
+    "Data inicial 1013"
 )
 
-data_inicial.clear()
-data_inicial.send_keys(DATA_INICIAL)
 
-print("Data inicial preenchida!")
-time.sleep(1.5)
-
-data_final = wait.until(
-    EC.presence_of_element_located(
-        (
-            By.CSS_SELECTOR,
-            'input[lsdata*="S_BUDAT-HIGH"]'
-        )
-    )
+preencher_campo_sap(
+    (By.CSS_SELECTOR, 'input[lsdata*="S_BUDAT-HIGH"]'),
+    DATA_FINAL,
+    "Data final 1013"
 )
 
-data_final.clear()
-data_final.send_keys(DATA_FINAL)
-print("Data final preenchida!")
-time.sleep(1.5)
 
-vencimento_inicial = wait.until(
-    EC.presence_of_element_located(
-        (
-            By.CSS_SELECTOR,
-            'input[lsdata*="S_FAEDN-LOW"]'
-        )
-    )
+preencher_campo_sap(
+    (By.CSS_SELECTOR, 'input[lsdata*="S_FAEDN-LOW"]'),
+    DATA_INICIAL,
+    "Vencimento inicial 1013"
 )
 
-vencimento_inicial.clear()
-vencimento_inicial.send_keys(DATA_INICIAL)
 
-print("Vencimento inicial preenchido!")
-time.sleep(1.5)
-
-
-vencimento_final = wait.until(
-    EC.presence_of_element_located(
-        (
-            By.CSS_SELECTOR,
-            'input[lsdata*="S_FAEDN-HIGH"]'
-        )
-    )
+preencher_campo_sap(
+    (By.CSS_SELECTOR, 'input[lsdata*="S_FAEDN-HIGH"]'),
+    DATA_FINAL,
+    "Vencimento final 1013"
 )
 
-vencimento_final.clear()
-vencimento_final.send_keys(DATA_FINAL)
-
-print("Vencimento final preenchido!")
 
 # ============================================================
 # SELEÇÃO MÚLTIPLA
 # ============================================================
 
-while True:
-
-    try:
-
-        botao_selecao_multipla = wait.until(
-            EC.element_to_be_clickable(
-                (By.ID, "M0:46:::19:78")
-            )
-        )
-
-        botao_selecao_multipla.click()
-
-        break
-
-    except StaleElementReferenceException:
-
-        print(
-            "SAP atualizou a tela. "
-            "Localizando seleção múltipla novamente..."
-        )
+clicar_sap(
+    (By.ID, "M0:46:::19:78"),
+    "abrir seleção múltipla de tipos de documento"
+)
 
 
 tipos_documento = [
@@ -760,22 +941,7 @@ for i, valor in enumerate(tipos_documento):
         f"M1:46:1:2B256:1[{i + 2},2]_c"
     )
 
-    campo = wait.until(
-        EC.element_to_be_clickable(
-            (By.ID, campo_id)
-        )
-    )
-
-    campo.click()
-    time.sleep(1)
-
-    campo = wait.until(
-        EC.element_to_be_clickable(
-            (By.ID, campo_id)
-        )
-    )
-
-    enviar_valor(campo, valor, campo_id)
+    enviar_valor(valor, campo_id)
 
     print(
         f"Tipo {valor} preenchido!"
@@ -784,16 +950,13 @@ for i, valor in enumerate(tipos_documento):
 
 # TRANSFERIR
 
-botao_transferir = wait.until(
-    EC.element_to_be_clickable(
-        (
-            By.CSS_SELECTOR,
-            'div[role="button"][title="Transferir (F8)"]'
-        )
-    )
+clicar_sap(
+    (
+        By.CSS_SELECTOR,
+        'div[role="button"][title="Transferir (F8)"]'
+    ),
+    "transferir tipos de documento"
 )
-
-botao_transferir.click()
 
 print("Tipos de documento transferidos!")
 
@@ -801,67 +964,19 @@ print("Tipos de documento transferidos!")
 # BLOQUEIO DE COMPENSAÇÃO
 # ============================================================
 
-time.sleep(2)
-
-while True:
-
-    try:
-
-        radio = wait.until(
-            EC.element_to_be_clickable(
-                (
-                    By.CSS_SELECTOR,
-                    'span[role="radio"][aria-label="Bloqueio de Compensação"]'
-                )
-            )
-        )
-
-        driver.execute_script(
-            "arguments[0].click();",
-            radio
-        )
-
-        print(
-            "Bloqueio de Compensação marcado!"
-        )
-
-        break
-
-    except StaleElementReferenceException:
-
-        print(
-            "SAP atualizou o elemento. "
-            "Localizando Bloqueio novamente..."
-        )
+marcar_bloqueio_compensacao()
 
 
 # ============================================================
 # EXECUTAR RELATÓRIO
 # ============================================================
 
-while True:
-
-    try:
-
-        botao_executar = wait.until(
-            EC.element_to_be_clickable(
-                (
-                    By.CSS_SELECTOR,
-                    'div[role="button"][title=" (F8)"]'
-                )
-            )
-        )
-
-        botao_executar.click()
-
-        break
-
-    except StaleElementReferenceException:
-
-        print(
-            "SAP atualizou a tela. "
-            "Localizando o botão novamente..."
-        )
+clicar_quando_sap_pronto(
+    (
+        By.CSS_SELECTOR,
+        'div[role="button"][title=" (F8)"]'
+    )
+)
 
 
 print("Relatório 1013 executado!")
@@ -870,109 +985,56 @@ print("Relatório 1013 executado!")
 # EXPORTAR EXCEL - EMPRESA 1013
 # ============================================================
 
-try:
-    botao_visualizacao = WebDriverWait(driver, 5).until(
-        EC.element_to_be_clickable(
-            (
-                By.CSS_SELECTOR,
-                'div[role="button"][title="Visualização (Ctrl+Shift+F10)"]'
-            )
-        )
+def exportar_relatorio_1013():
+    if not aguardar_resultado_sap("1013"):
+        print("NÃO HÁ DOCUMENTOS DISPONÍVEIS A SEREM LIBERADOS")
+        driver.quit()
+        raise SystemExit(0)
+
+    area_resultado = None
+    for locator in (
+        (By.CSS_SELECTOR, "table, [role='grid'], [role='row']"),
+        (By.CSS_SELECTOR, "body"),
+    ):
+        for elemento in driver.find_elements(*locator):
+            try:
+                if elemento.is_displayed() and elemento.is_enabled():
+                    area_resultado = elemento
+                    break
+            except StaleElementReferenceException:
+                continue
+        if area_resultado is not None:
+            break
+
+    if area_resultado is None:
+        raise RuntimeError("Não foi possível localizar o resultado da empresa 1013.")
+
+    ActionChains(driver).move_to_element(area_resultado).context_click().perform()
+    time.sleep(1)
+
+    elemento_ativo = driver.switch_to.active_element
+    elemento_ativo.send_keys(Keys.ARROW_UP)
+    time.sleep(0.5)
+
+    for descricao in (
+        "confirmar Planilha eletrônica",
+        "avançar exportação",
+        "confirmar download",
+    ):
+        elemento_ativo = driver.switch_to.active_element
+        elemento_ativo.send_keys(Keys.ENTER)
+        time.sleep(1)
+
+    arquivos_anteriores = capturar_estado_exports()
+    arquivo_exportado = aguardar_download_exportacao(
+        arquivos_anteriores,
+        "1013"
     )
-except TimeoutException:
-    print(
-        "[SEM DADOS] Empresa 1013: SAP não apresentou resultados; "
-        "seguindo sem exportação."
-    )
-    driver.quit()
-    raise SystemExit(0)
-
-botao_visualizacao.click()
-
-print("Modo de exibição aberto!")
-time.sleep(2)
-
-while True:
-
-    try:
-
-        botao_file_local = wait.until(
-            EC.element_to_be_clickable(
-                (
-                    By.CSS_SELECTOR,
-                    'div[role="button"][title="File local... (Ctrl+Shift+F9)"]'
-                )
-            )
-        )
-
-        botao_file_local.click()
-
-        break
-
-    except StaleElementReferenceException:
-
-        print(
-            "SAP atualizou a barra. "
-            "Localizando File local novamente..."
-        )
+    print(f"Excel da empresa 1013 exportado: {arquivo_exportado.name}")
+    return arquivo_exportado
 
 
-print("Menu de exportação aberto!")
-time.sleep(1)
-
-
-planilha = wait.until(
-    EC.element_to_be_clickable(
-        (
-            By.CSS_SELECTOR,
-            'span[role="radio"][aria-label="Planilha eletrônica"]'
-        )
-    )
-)
-
-planilha.click()
-print("Planilha eletrônica selecionada!")
-
-botao_avancar_exportacao = wait.until(
-    EC.element_to_be_clickable(
-        (
-            By.CSS_SELECTOR,
-            'div[role="button"][title="Avançar (Entrada)"]'
-        )
-    )
-)
-
-botao_avancar_exportacao.click()
-print("Avançar clicado!")
-
-botao_exportar = wait.until(
-    EC.element_to_be_clickable(
-        (
-            By.CSS_SELECTOR,
-            'div[role="button"][title="Exportar dados (Shift+F8)"]'
-        )
-    )
-)
-
-botao_exportar.click()
-print("Exportar para... clicado!")
-
-botao_ok = wait.until(
-    EC.element_to_be_clickable(
-        (By.ID, "UpDownDialogChoose")
-    )
-)
-
-arquivos_anteriores = {
-    arquivo.name
-    for arquivo in pasta_manha.glob("EXPORT_*.xlsx")
-}
-botao_ok.click()
-arquivo_exportado = aguardar_download_exportacao(
-    arquivos_anteriores,
-    "1013"
-)
-print(f"Excel da empresa 1013 exportado: {arquivo_exportado.name}")
+exportar_relatorio_1013()
 
 # ============================================================
 # FINALIZAR

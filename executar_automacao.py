@@ -478,6 +478,7 @@ class Aplicacao:
         return saida
 
     def _executar(self):
+        inicio_execucao = datetime.now()
         hoje = date.today()
         data_pasta = hoje
         pasta_manha = (
@@ -487,8 +488,6 @@ class Aplicacao:
             / data_pasta.strftime("%d.%m.%Y")
             / "MANHÃ"
         )
-        self._configurar_log(pasta_manha)
-
         ambiente = os.environ.copy()
         empresas_selecionadas = [
             empresa
@@ -503,6 +502,7 @@ class Aplicacao:
             "AUTOMACAO_SENHA": self.senha.get(),
             "AUTOMACAO_DATA_INICIAL": self.data_inicial.get().strip(),
             "AUTOMACAO_DATA_FINAL": self.data_final.get().strip(),
+            "AUTOMACAO_INICIO_EXECUCAO": inicio_execucao.isoformat(),
             "AUTOMACAO_EMPRESAS": ",".join(empresas_selecionadas),
             "AUTOMACAO_REMESSA_EXTRA": (
                 "1" if self.remessa_extra.get() else "0"
@@ -521,6 +521,7 @@ class Aplicacao:
         ]
 
         try:
+            self._configurar_log(pasta_manha)
             self._registrar("Início da automação")
             empresas_sem_dados = set()
             for etapa in etapas:
@@ -537,6 +538,8 @@ class Aplicacao:
                 saida = self._executar_script(etapa, ambiente)
                 if etapa.name == "extracao_sap.py":
                     texto_saida = "".join(saida)
+                    if "NÃO HÁ DOCUMENTOS DISPONÍVEIS A SEREM LIBERADOS" in texto_saida:
+                        empresas_sem_dados.update(empresas_selecionadas)
                     for empresa in ("1010", "1013"):
                         if f"[SEM DADOS] Empresa {empresa}:" in texto_saida:
                             empresas_sem_dados.add(empresa)

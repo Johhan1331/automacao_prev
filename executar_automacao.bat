@@ -10,17 +10,12 @@ if exist "%PYTHON%" (
 )
 where py >nul 2>&1
 if not errorlevel 1 (
-	py -3 "%~dp0executar_automacao.py"
+	py -3.14 "%~dp0executar_automacao.py"
 	set "codigo=%errorlevel%"
 	goto finalizar
 )
-where python >nul 2>&1
-if not errorlevel 1 (
-	python "%~dp0executar_automacao.py"
-	set "codigo=%errorlevel%"
-	goto finalizar
-)
-echo Python nao foi encontrado neste computador.
+echo Python 3.14 nao foi encontrado neste computador.
+echo Instale Python 3.14 ou configure o caminho em executar_automacao.bat.
 set "codigo=1"
 goto finalizar
 

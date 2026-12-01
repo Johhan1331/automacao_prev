@@ -13,8 +13,10 @@ PASTA_RAIZ = Path(os.environ["AUTOMACAO_PASTA_ORIGEM"])
 
 def encontrar_ultima_planilha():
 
-# COMEÇA PELO DIA ANTERIOR
-    data = date.today() - timedelta(days=1)
+    if not PASTA_RAIZ.exists():
+        raise FileNotFoundError(
+            f"A pasta de rede não está acessível: {PASTA_RAIZ}"
+        )
 
     meses = [
         "01 - JANEIRO",
@@ -31,7 +33,8 @@ def encontrar_ultima_planilha():
         "12 - DEZEMBRO"
     ]
 
-    while True:
+    for dias_atras in range(1, 367):
+        data = date.today() - timedelta(days=dias_atras)
 
         pasta_mes = meses[data.month - 1]
         pasta = (
@@ -54,8 +57,10 @@ def encontrar_ultima_planilha():
 
             return arquivo
 
-    # VOLTA UM DIA
-        data -= timedelta(days=1)
+    raise FileNotFoundError(
+        "Não foi encontrada uma Planilha de aprovação_Manhã.xlsx "
+        "nos últimos 366 dias. Verifique a unidade de rede e a pasta de origem."
+    )
 
 
 # COPIAR PLANILHA

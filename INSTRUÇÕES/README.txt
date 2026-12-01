@@ -6,7 +6,7 @@ PRE-REQUISITOS
 
 - Acesso a unidade de rede X: com permissao de leitura e gravacao.
 - Acesso ao SAP.
-- Python 3.11 ou mais recente, com o Python Launcher (py).
+- Python 3.14, com o Python Launcher (py).
 - Google Chrome instalado.
 
 CONFIGURACAO EM OUTRO NOTEBOOK
@@ -16,7 +16,7 @@ CONFIGURACAO EM OUTRO NOTEBOOK
 3. Abra o PowerShell dentro da pasta automacao_prev.
 4. Instale as dependencias com o comando:
 
-   py -m pip install -r requirements.txt
+   py -3.14 -m pip install -r "INSTRUÇÕES\requirements.txt"
 
 5. Execute executar_automacao.bat com duplo clique.
 
@@ -27,10 +27,10 @@ COMO EXECUTAR
 1. Abra executar_automacao.bat.
 2. Informe o usuario do SAP antes do sufixo @icatuseguros.com.br.
 3. Informe a senha.
-4. Informe as datas no formato DD.MM.AAAA.
+4. Informe as datas no formato DD.MM.AAAA. Datas futuras sao permitidas.
 5. Clique em Iniciar automacao.
 
-Datas futuras sao bloqueadas antes do acesso ao SAP. Se o e-mail, a senha ou uma data estiverem invalidos, a aplicacao informa o problema, mantem a janela aberta e permite corrigir e tentar novamente.
+Marque ao menos uma empresa (1010 ou 1013). Se os dados ou a selecao estiverem invalidos, a aplicacao informa o problema antes de iniciar.
 
 DURANTE A EXECUCAO
 
@@ -53,13 +53,13 @@ Os arquivos sao salvos em:
 
 X:\Comum-PagamentosDiarios
 
-Os relatorios gerais RELATORIO SEG 8H.xlsx, RELATORIO SEG 11H.xlsx, RELATORIO RG 8H.xlsx e RELATORIO RG 11H.xlsx registram o historico dos lotes tratados. Nao apague esses arquivos, pois eles sao usados para evitar reprocessamento.
+Os relatorios gerais usam o horario de inicio da automacao (8H antes das 11:00 e 11H a partir das 11:00). Reexecucoes criam nomes sequenciais, como RELATORIO SEG 8H 1.xlsx e RELATORIO SEG 8H 2.xlsx, sem substituir os anteriores. Nao apague esses arquivos.
 
 Em DEVOLUCAO IS, entram documentos 65 e documentos 79 somente quando a coluna Origem contem PGBL. Documentos 79 com qualquer outra origem sao descartados automaticamente antes da geracao dos arquivos.
 
 Nao e necessario apagar manualmente arquivos ou pastas de DEVOLUCAO IS.
 
-Um log sem acentos e salvo dentro da pasta MANHA da execucao.
+Um log em UTF-8 e salvo dentro da pasta MANHA da execucao.
 
 GERAR EXECUTAVEL
 

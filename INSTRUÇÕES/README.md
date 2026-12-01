@@ -6,7 +6,7 @@ Automação dos relatórios SAP, preparação das pastas e tratamento dos arquiv
 
 - Acesso à unidade de rede `X:` com permissão de leitura e gravação.
 - Acesso ao SAP.
-- Python 3.11 ou mais recente, com o Python Launcher (`py`).
+- Python 3.14, com o Python Launcher (`py`).
 - Google Chrome instalado.
 
 ## Configuração em outro notebook
@@ -17,7 +17,7 @@ Automação dos relatórios SAP, preparação das pastas e tratamento dos arquiv
 4. Instale as dependências:
 
 	```powershell
-	py -m pip install -r requirements.txt
+	py -3.14 -m pip install -r "INSTRUÇÕES\requirements.txt"
 	```
 
 5. Execute `executar_automacao.bat` com duplo clique.
@@ -29,10 +29,10 @@ O arquivo BAT procura o Python instalado localmente e não depende do nome do us
 1. Abra `executar_automacao.bat`.
 2. Informe o usuário do SAP antes do sufixo `@icatuseguros.com.br`.
 3. Informe a senha.
-4. Informe as datas no formato `DD.MM.AAAA`.
+4. Informe as datas no formato `DD.MM.AAAA`; datas futuras são permitidas.
 5. Clique em `Iniciar automação`.
 
-Datas futuras são bloqueadas antes do acesso ao SAP. Se o e-mail, a senha ou uma data estiverem inválidos, a aplicação informa o problema, mantém a janela aberta e permite corrigir e tentar novamente.
+Marque ao menos uma empresa (`1010` ou `1013`). Se o e-mail, a senha, as datas ou a seleção estiverem inválidos, a aplicação informa o problema antes de iniciar as etapas.
 
 ## Durante a execução
 
@@ -57,7 +57,7 @@ Os arquivos são salvos em:
 X:\Comum-PagamentosDiarios
 ```
 
-Os relatórios gerais `RELATORIO SEG 8H.xlsx`, `RELATORIO SEG 11H.xlsx`, `RELATORIO RG 8H.xlsx` e `RELATORIO RG 11H.xlsx` registram o histórico dos lotes tratados. Não apague esses arquivos, pois eles são usados para evitar reprocessamento.
+Os relatórios gerais usam o horário de início da automação (`8H` antes das 11:00 e `11H` a partir das 11:00). Reexecuções criam nomes sequenciais, como `RELATORIO SEG 8H 1.xlsx` e `RELATORIO SEG 8H 2.xlsx`, sem substituir os anteriores. Esses relatórios ajudam a verificar lotes já tratados; não os apague.
 
 Em `DEVOLUÇÃO IS`, entram documentos `65` e documentos `79` somente quando a coluna `Origem` contém `PGBL`. Documentos `79` com qualquer outra origem são descartados automaticamente antes da geração dos arquivos.
 
