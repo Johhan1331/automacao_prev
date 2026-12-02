@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 from datetime import date, datetime
 from selenium.webdriver.common.action_chains import ActionChains
-from selenium.webdriver.common.keys import Keys
 from selenium.common.exceptions import TimeoutException
 
 
@@ -194,7 +193,7 @@ def reforcar_foco_sap():
 
 
 def transferir_tipos_documento():
-    seletor = (By.CSS_SELECTOR, '[role="button"][title="Transferir (F8)"]')
+    seletor = (By.CSS_SELECTOR, '[role="button"][aria-label="Transferir (F8)"], [role="button"][title="Transferir (F8)"]')
     campo_janela = (By.ID, "M1:46:1:2B256:1[2,2]_c")
 
     def janela_fechada(navegador):
@@ -212,7 +211,7 @@ def transferir_tipos_documento():
         try:
             if tentativa > 1 and janela_fechada(driver):
                 break
-            clicar_sap(seletor, "transferir tipos de documento", timeout=15, via_teclado=(tentativa == 2))
+            clicar_sap(seletor, "transferir tipos de documento", timeout=15, via_javascript=(tentativa == 2))
             WebDriverWait(driver, 12, poll_frequency=0.5).until(janela_fechada)
             break
         except TimeoutException:
@@ -222,7 +221,7 @@ def transferir_tipos_documento():
     print("Tipos de documento transferidos!", flush=True)
 
 
-def clicar_sap(locator, descricao, timeout=30, via_teclado=False):
+def clicar_sap(locator, descricao, timeout=30, via_javascript=False):
     reforcar_foco_sap()
     locators = locator if isinstance(locator, list) else [locator]
     prazo = time.monotonic() + timeout
@@ -257,9 +256,8 @@ def clicar_sap(locator, descricao, timeout=30, via_teclado=False):
                 botao
             )
             try:
-                if via_teclado:
-                    driver.execute_script("arguments[0].focus();", botao)
-                    botao.send_keys(Keys.ENTER)
+                if via_javascript:
+                    driver.execute_script("arguments[0].click();", botao)
                 else:
                     botao.click()
             except (
@@ -812,6 +810,76 @@ print("Relatório executado!")
 # EXPORTAR EXCEL - EMPRESA 1010
 # ============================================================
 
+def exportar_pelo_menu(empresa):
+    lista = (By.CSS_SELECTOR, '[role="button"][title="Lista"]')
+    exportar = (By.CSS_SELECTOR, '[role="menuitem"][aria-label="Exportar"]')
+    planilha = (By.CSS_SELECTOR, '[role="menuitem"][aria-label="Planilha eletrônica..."]')
+    exportar_para = (By.CSS_SELECTOR, '[role="button"][title="Exportar dados (Shift+F8)"]')
+    ok = (By.ID, "UpDownDialogChoose")
+
+    def disponivel(locator):
+        def localizar(navegador):
+            for elemento in navegador.find_elements(*locator):
+                try:
+                    if (elemento.is_displayed() and elemento.is_enabled()
+                            and elemento.get_attribute("aria-disabled") != "true"):
+                        return elemento
+                except StaleElementReferenceException:
+                    continue
+            return False
+        return localizar
+
+    def aguardar(locator, descricao, timeout=15):
+        return WebDriverWait(driver, timeout, poll_frequency=0.25).until(
+            disponivel(locator), message=f"SAP: {descricao} não disponível")
+
+    def clicar_e_confirmar(origem, destino, descricao):
+        for tentativa in range(1, 4):
+            if disponivel(destino)(driver):
+                return
+            print(f"{empresa}: {descricao} (tentativa {tentativa}/3)...", flush=True)
+            try:
+                clicar_sap(origem, descricao, timeout=10,
+                           via_javascript=(tentativa == 2))
+                aguardar(destino, f"confirmação de {descricao}", timeout=10)
+                return
+            except TimeoutException:
+                if tentativa == 3:
+                    raise
+        
+    arquivos_anteriores = capturar_estado_exports()
+    try:
+        clicar_e_confirmar(lista, exportar, "Abrir Lista")
+        for tentativa in range(1, 4):
+            if disponivel(planilha)(driver):
+                break
+            print(f"{empresa}: Abrir submenu Exportar (tentativa {tentativa}/3)...", flush=True)
+            try:
+                if not disponivel(exportar)(driver):
+                    clicar_e_confirmar(lista, exportar, "Reabrir Lista")
+                elemento = aguardar(exportar, "Exportar")
+                ActionChains(driver).move_to_element(elemento).perform()
+                aguardar(planilha, "Planilha eletrônica", timeout=8)
+                break
+            except (TimeoutException, StaleElementReferenceException):
+                if tentativa == 3:
+                    raise
+        clicar_e_confirmar(planilha, exportar_para, "Selecionar Planilha eletrônica")
+        clicar_e_confirmar(exportar_para, ok, "Exportar para...")
+        print(f"{empresa}: Confirmar OK para download...", flush=True)
+        # Não repetir a confirmação final automaticamente: pode duplicar o download.
+        clicar_sap(ok, "OK para baixar", timeout=20)
+        return aguardar_download_exportacao(arquivos_anteriores, empresa)
+    except Exception:
+        try:
+            caminho = pasta_manha / f"ERRO_MENU_EXPORTACAO_{empresa}_{datetime.now():%Y%m%d_%H%M%S}.png"
+            driver.save_screenshot(str(caminho))
+            print(f"Evidência de falha na exportação: {caminho}", flush=True)
+        except Exception:
+            pass
+        raise
+
+
 def exportar_relatorio_1010():
 
     resultado = aguardar_resultado_sap(EMPRESA, timeout=60)
@@ -822,47 +890,7 @@ def exportar_relatorio_1010():
         time.sleep(5)
         return None
 
-    area_resultado = None
-    for locator in (
-        (By.CSS_SELECTOR, "table, [role='grid'], [role='row']"),
-        (By.CSS_SELECTOR, "body"),
-    ):
-        for elemento in driver.find_elements(*locator):
-            try:
-                if elemento.is_displayed() and elemento.is_enabled():
-                    area_resultado = elemento
-                    break
-            except StaleElementReferenceException:
-                continue
-        if area_resultado is not None:
-            break
-
-    if area_resultado is None:
-        raise RuntimeError("Não foi possível localizar o resultado da empresa 1010.")
-
-    reforcar_foco_sap()
-    ActionChains(driver).move_to_element(area_resultado).context_click().perform()
-    time.sleep(1)
-
-    elemento_ativo = driver.switch_to.active_element
-    elemento_ativo.send_keys(Keys.ARROW_UP)
-    time.sleep(0.5)
-
-    arquivos_anteriores = capturar_estado_exports()
-
-    for descricao in (
-        "confirmar Planilha eletrônica",
-        "avançar exportação",
-        "confirmar download",
-    ):
-        elemento_ativo = driver.switch_to.active_element
-        elemento_ativo.send_keys(Keys.ENTER)
-        time.sleep(3)
-
-    arquivo_exportado = aguardar_download_exportacao(
-        arquivos_anteriores,
-        EMPRESA
-    )
+    arquivo_exportado = exportar_pelo_menu(EMPRESA)
     print(f"Download concluído: {arquivo_exportado.name}")
     return arquivo_exportado
 
@@ -1045,47 +1073,7 @@ def exportar_relatorio_1013():
         time.sleep(5)
         return None
 
-    area_resultado = None
-    for locator in (
-        (By.CSS_SELECTOR, "table, [role='grid'], [role='row']"),
-        (By.CSS_SELECTOR, "body"),
-    ):
-        for elemento in driver.find_elements(*locator):
-            try:
-                if elemento.is_displayed() and elemento.is_enabled():
-                    area_resultado = elemento
-                    break
-            except StaleElementReferenceException:
-                continue
-        if area_resultado is not None:
-            break
-
-    if area_resultado is None:
-        raise RuntimeError("Não foi possível localizar o resultado da empresa 1013.")
-
-    reforcar_foco_sap()
-    ActionChains(driver).move_to_element(area_resultado).context_click().perform()
-    time.sleep(1)
-
-    elemento_ativo = driver.switch_to.active_element
-    elemento_ativo.send_keys(Keys.ARROW_UP)
-    time.sleep(0.5)
-
-    arquivos_anteriores = capturar_estado_exports()
-
-    for descricao in (
-        "confirmar Planilha eletrônica",
-        "avançar exportação",
-        "confirmar download",
-    ):
-        elemento_ativo = driver.switch_to.active_element
-        elemento_ativo.send_keys(Keys.ENTER)
-        time.sleep(1)
-
-    arquivo_exportado = aguardar_download_exportacao(
-        arquivos_anteriores,
-        "1013"
-    )
+    arquivo_exportado = exportar_pelo_menu("1013")
     print(f"Excel da empresa 1013 exportado: {arquivo_exportado.name}")
     return arquivo_exportado
 
