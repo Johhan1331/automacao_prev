@@ -180,6 +180,35 @@ def fechar_driver_ao_encerrar():
 atexit.register(fechar_driver_ao_encerrar)
 
 
+def transferir_tipos_documento():
+    seletor = (By.CSS_SELECTOR, '[role="button"][title="Transferir (F8)"]')
+    campo_janela = (By.ID, "M1:46:1:2B256:1[2,2]_c")
+
+    def janela_fechada(navegador):
+        try:
+            return not any(
+                elemento.is_displayed()
+                for locator in (seletor, campo_janela)
+                for elemento in navegador.find_elements(*locator)
+            )
+        except StaleElementReferenceException:
+            return False
+
+    for tentativa in range(1, 4):
+        print(f"Transferindo tipos de documento (tentativa {tentativa}/3)...", flush=True)
+        try:
+            if tentativa > 1 and janela_fechada(driver):
+                break
+            clicar_sap(seletor, "transferir tipos de documento", timeout=15)
+            WebDriverWait(driver, 12, poll_frequency=0.5).until(janela_fechada)
+            break
+        except TimeoutException:
+            if tentativa == 3:
+                raise TimeoutException("A janela de seleção múltipla não confirmou a transferência após 3 tentativas.")
+            print("Transferência ainda não confirmada; tentando novamente.", flush=True)
+    print("Tipos de documento transferidos!", flush=True)
+
+
 def clicar_sap(locator, descricao, timeout=30):
     locators = locator if isinstance(locator, list) else [locator]
     prazo = time.monotonic() + timeout
@@ -479,6 +508,8 @@ def aguardar_resultado_sap(empresa, timeout=60):
         'div[role="button"][title="Visualização (Ctrl+Shift+F10)"]'
     )
     frases_sem_dados = (
+        "documentos não encontrados para o critério de seleção informado",
+        "documentos nao encontrados para o criterio de selecao informado",
         "nenhum dado",
         "nenhum registro",
         "nenhum resultado",
@@ -504,17 +535,27 @@ def aguardar_resultado_sap(empresa, timeout=60):
         )
         if any(frase in texto for frase in frases_sem_dados):
             print(
-                f"Nenhum resultado confirmado para a empresa {empresa} após "
-                f"{timeout} segundos. Considerando como ausência de documentos."
+                f"Ausência de documentos confirmada pelo SAP para a empresa {empresa}."
             )
+            caminho_evidencia = pasta_manha / (
+                f"DOCUMENTOS_NAO_ENCONTRADOS_SAP_{empresa}_"
+                f"{datetime.now():%Y%m%d_%H%M%S}.png"
+            )
+            try:
+                if driver.save_screenshot(str(caminho_evidencia)):
+                    print(f"Evidência salva em: {caminho_evidencia}")
+                else:
+                    print("Não foi possível salvar a evidência do SAP.")
+            except Exception as erro_captura:
+                print(f"Não foi possível salvar a evidência: {erro_captura}")
             return False
 
-        time.sleep(0.5)
+        time.sleep(0.25)
 
     caminho_captura = pasta_manha / (
-    f"DOCUMENTOS_NAO_ENCONTRADOS_SAP_{empresa}_"
-    f"{datetime.now():%Y%m%d_%H%M%S}.png"
-)
+    f"ERRO_RESULTADO_SAP_{empresa}_"
+        f"{datetime.now():%Y%m%d_%H%M%S}.png"
+    )
     try:
         driver.save_screenshot(str(caminho_captura))
         print(f"Captura da tela SAP salva em: {caminho_captura}")
@@ -729,15 +770,7 @@ for i, valor in enumerate(tipos_documento):
 
 # TRANSFERIR
 
-clicar_sap(
-    (
-        By.CSS_SELECTOR,
-        'div[role="button"][title="Transferir (F8)"]'
-    ),
-    "transferir tipos de documento"
-)
-
-print("Tipos de documento transferidos!")
+transferir_tipos_documento()
 
 
 # ============================================================
@@ -766,15 +799,11 @@ print("Relatório executado!")
 
 def exportar_relatorio_1010():
 
-    try:
-        resultado = aguardar_resultado_sap(EMPRESA, timeout=5)
-
-    except TimeoutException:
-        resultado = False
+    resultado = aguardar_resultado_sap(EMPRESA, timeout=60)
 
     if not resultado:
-        print("NÃO HÁ DOCUMENTOS NA EMPRESA 1010")
-        print("Aguardando 5 segundos antes de consultar a empresa 1013...")
+        print(f"NÃO HÁ DOCUMENTOS NA EMPRESA {EMPRESA}")
+        print("Aguardando 5 segundos...")
         time.sleep(5)
         return None
 
@@ -803,6 +832,8 @@ def exportar_relatorio_1010():
     elemento_ativo.send_keys(Keys.ARROW_UP)
     time.sleep(0.5)
 
+    arquivos_anteriores = capturar_estado_exports()
+
     for descricao in (
         "confirmar Planilha eletrônica",
         "avançar exportação",
@@ -812,7 +843,6 @@ def exportar_relatorio_1010():
         elemento_ativo.send_keys(Keys.ENTER)
         time.sleep(3)
 
-    arquivos_anteriores = capturar_estado_exports()
     arquivo_exportado = aguardar_download_exportacao(
         arquivos_anteriores,
         EMPRESA
@@ -828,44 +858,43 @@ if len(EMPRESAS) == 1:
         f"Execução somente da empresa {EMPRESA}; "
         "segunda consulta SAP não será executada."
     )
+    if arquivo_exportado_1010 is None:
+        print("Nenhum documento disponível para pagamento nas empresas selecionadas.")
     driver.quit()
+    print("Navegador fechado.")
     raise SystemExit(0)
 
 # ============================================================
 # VOLTAR PARA HOME
 # ============================================================
 
-driver.switch_to.default_content()
-
-clicar_sap(
-    (By.ID, "shell-header-logo"),
-    "voltar à página inicial SAP"
-)
-print("Página inicial aberta!")
-
-# ============================================================
-# ABRIR ZCD011 NOVAMENTE - EMPRESA 1013
-# ============================================================
-clicar_sap(
-    (
-        By.CSS_SELECTOR,
-        'a[href*="sap-ui2-tcode=ZCD011"]'
-    ),
-    "reabrir transação ZCD011"
-)
-
-wait.until(
-    EC.frame_to_be_available_and_switch_to_it(
-        (By.ID, "application-Shell-startGUI-iframe")
-    )
-)
-
-driver.execute_script(
-    "document.body.style.zoom='60%'"
-)
-
-print("ZCD011 aberto novamente!")
-
+print("Iniciando retorno à ZCD011 para a empresa 1013...")
+ultimo_erro = None
+for tentativa in range(1, 4):
+    try:
+        driver.switch_to.default_content()
+        driver.get("https://sapprd.hec.icatuseguros.com.br/sap/bc/ui2/flp#Shell-home")
+        driver.refresh()
+        clicar_sap((By.CSS_SELECTOR, 'a[href*="sap-ui2-tcode=ZCD011"]'),
+                   "reabrir transação ZCD011", timeout=60)
+        WebDriverWait(driver, 60).until(
+            EC.frame_to_be_available_and_switch_to_it(
+                (By.ID, "application-Shell-startGUI-iframe")
+            )
+        )
+        print("Iframe da ZCD011 localizado.", flush=True)
+        driver.execute_script("document.body.style.zoom='60%'")
+        print("Zoom ajustado para 60%. Iniciando preenchimento da empresa 1013.", flush=True)
+        print("ZCD011 aberto novamente!")
+        break
+    except Exception as erro:
+        ultimo_erro = erro
+        print(f"Falha ao reabrir ZCD011 (tentativa {tentativa}/3): {erro}")
+        time.sleep(2)
+else:
+    driver.switch_to.default_content()
+    driver.save_screenshot(str(pasta_manha / "ERRO_REABRIR_ZCD011.png"))
+    raise RuntimeError("Não foi possível reabrir ZCD011 para 1013.") from ultimo_erro
 
 # ============================================================
 # PREENCHER PARÂMETROS - EMPRESA 1013
@@ -964,15 +993,7 @@ for i, valor in enumerate(tipos_documento):
 
 # TRANSFERIR
 
-clicar_sap(
-    (
-        By.CSS_SELECTOR,
-        'div[role="button"][title="Transferir (F8)"]'
-    ),
-    "transferir tipos de documento"
-)
-
-print("Tipos de documento transferidos!")
+transferir_tipos_documento()
 
 # ============================================================
 # BLOQUEIO DE COMPENSAÇÃO
@@ -1000,13 +1021,12 @@ print("Relatório 1013 executado!")
 # ============================================================
 
 def exportar_relatorio_1013():
-    try:
-        resultado = aguardar_resultado_sap("1013", timeout=5)
-    except TimeoutException:
-        resultado = False
+    resultado = aguardar_resultado_sap("1013", timeout=60)
 
     if not resultado:
         print("NÃO HÁ DOCUMENTOS NA EMPRESA 1013")
+        print("Aguardando 5 segundos...")
+        time.sleep(5)
         return None
 
     area_resultado = None
@@ -1034,6 +1054,8 @@ def exportar_relatorio_1013():
     elemento_ativo.send_keys(Keys.ARROW_UP)
     time.sleep(0.5)
 
+    arquivos_anteriores = capturar_estado_exports()
+
     for descricao in (
         "confirmar Planilha eletrônica",
         "avançar exportação",
@@ -1043,7 +1065,6 @@ def exportar_relatorio_1013():
         elemento_ativo.send_keys(Keys.ENTER)
         time.sleep(1)
 
-    arquivos_anteriores = capturar_estado_exports()
     arquivo_exportado = aguardar_download_exportacao(
         arquivos_anteriores,
         "1013"
@@ -1052,12 +1073,15 @@ def exportar_relatorio_1013():
     return arquivo_exportado
 
 
-exportar_relatorio_1013()
+arquivo_exportado_1013 = exportar_relatorio_1013()
+
+if arquivo_exportado_1010 is None and arquivo_exportado_1013 is None:
+    print("Nenhum documento disponível para pagamento nas empresas selecionadas.")
 
 # ============================================================
 # FINALIZAR
 # ============================================================
 
-print("Exportações concluídas. Fechando o navegador automaticamente...")
+print("Consultas SAP concluídas. Fechando o navegador automaticamente...")
 driver.quit()
 print("Navegador fechado.")
