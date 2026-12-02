@@ -4,6 +4,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import (
+    WebDriverException,
     ElementClickInterceptedException,
     ElementNotInteractableException,
     StaleElementReferenceException,
@@ -180,6 +181,18 @@ def fechar_driver_ao_encerrar():
 atexit.register(fechar_driver_ao_encerrar)
 
 
+def reforcar_foco_sap():
+    # Não trocar de janela: isso perderia o contexto do iframe do SAP.
+    try:
+        driver.execute_cdp_cmd("Page.bringToFront", {})
+    except WebDriverException as erro:
+        print(f"Aviso: não foi possível ativar a aba SAP: {erro.msg}", flush=True)
+    try:
+        driver.execute_script("window.focus();")
+    except WebDriverException as erro:
+        print(f"Aviso: não foi possível solicitar foco SAP: {erro.msg}", flush=True)
+
+
 def transferir_tipos_documento():
     seletor = (By.CSS_SELECTOR, '[role="button"][title="Transferir (F8)"]')
     campo_janela = (By.ID, "M1:46:1:2B256:1[2,2]_c")
@@ -199,7 +212,7 @@ def transferir_tipos_documento():
         try:
             if tentativa > 1 and janela_fechada(driver):
                 break
-            clicar_sap(seletor, "transferir tipos de documento", timeout=15)
+            clicar_sap(seletor, "transferir tipos de documento", timeout=15, via_teclado=(tentativa == 2))
             WebDriverWait(driver, 12, poll_frequency=0.5).until(janela_fechada)
             break
         except TimeoutException:
@@ -209,7 +222,8 @@ def transferir_tipos_documento():
     print("Tipos de documento transferidos!", flush=True)
 
 
-def clicar_sap(locator, descricao, timeout=30):
+def clicar_sap(locator, descricao, timeout=30, via_teclado=False):
+    reforcar_foco_sap()
     locators = locator if isinstance(locator, list) else [locator]
     prazo = time.monotonic() + timeout
     ultimo_erro = None
@@ -228,6 +242,7 @@ def clicar_sap(locator, descricao, timeout=30):
                     elemento for elemento in elementos
                     if elemento.is_displayed()
                     and elemento.is_enabled()
+                    and elemento.get_attribute("aria-disabled") != "true"
                 ),
                 None
             )
@@ -242,7 +257,11 @@ def clicar_sap(locator, descricao, timeout=30):
                 botao
             )
             try:
-                botao.click()
+                if via_teclado:
+                    driver.execute_script("arguments[0].focus();", botao)
+                    botao.send_keys(Keys.ENTER)
+                else:
+                    botao.click()
             except (
                 ElementClickInterceptedException,
                 ElementNotInteractableException,
@@ -334,11 +353,7 @@ def clicar_quando_sap_pronto(locator):
                     "Consulte a captura de tela e o texto de diálogo registrados."
                 ) from erro
 
-            botao = wait.until(
-                EC.element_to_be_clickable(locator)
-            )
-
-            botao.click()
+            clicar_sap(locator, "comando SAP após desbloqueio", timeout=20)
             return
         except (
             ElementClickInterceptedException,
@@ -825,6 +840,7 @@ def exportar_relatorio_1010():
     if area_resultado is None:
         raise RuntimeError("Não foi possível localizar o resultado da empresa 1010.")
 
+    reforcar_foco_sap()
     ActionChains(driver).move_to_element(area_resultado).context_click().perform()
     time.sleep(1)
 
@@ -1047,6 +1063,7 @@ def exportar_relatorio_1013():
     if area_resultado is None:
         raise RuntimeError("Não foi possível localizar o resultado da empresa 1013.")
 
+    reforcar_foco_sap()
     ActionChains(driver).move_to_element(area_resultado).context_click().perform()
     time.sleep(1)
 
