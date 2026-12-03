@@ -1,6 +1,7 @@
 from pathlib import Path
 from datetime import date, datetime
 import os
+import time
 from openpyxl import load_workbook, Workbook
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
@@ -277,6 +278,22 @@ print(
 print()
 
 
+excel_compartilhado = None
+
+
+def obter_excel():
+    global excel_compartilhado
+    if excel_compartilhado is None:
+        inicio = time.perf_counter()
+        excel_compartilhado = win32.DispatchEx("Excel.Application")
+        excel_compartilhado.Visible = False
+        excel_compartilhado.ScreenUpdating = False
+        excel_compartilhado.DisplayAlerts = False
+        excel_compartilhado.EnableEvents = False
+        print(f"Excel inicializado em {time.perf_counter()-inicio:.2f}s", flush=True)
+    return excel_compartilhado
+
+
 def criar_tabela_dinamica(
     caminho_arquivo,
     nome_tabela,
@@ -284,16 +301,12 @@ def criar_tabela_dinamica(
     incluir_tipo_documento=False
 ):
 
-    excel = None
+    inicio = time.perf_counter()
     arquivo_excel = None
 
     try:
 
-        excel = win32.DispatchEx(
-            "Excel.Application"
-        )
-
-        excel.Visible = False
+        excel = obter_excel()
 
         arquivo_excel = excel.Workbooks.Open(
             str(caminho_arquivo)
@@ -312,10 +325,11 @@ def criar_tabela_dinamica(
             )
             return
 
+        cabecalhos = planilha_excel.Range(planilha_excel.Cells(1, 1), planilha_excel.Cells(1, ultima_coluna)).Value2[0]
         # Normaliza os valores na própria planilha, antes de criar o cache.
         coluna_valor = next(
             i for i in range(1, ultima_coluna + 1)
-            if normalizar_titulo(planilha_excel.Cells(1, i).Value) == "valor"
+            if normalizar_titulo(cabecalhos[i-1]) == "valor"
         )
         intervalo_valor = planilha_excel.Range(
             planilha_excel.Cells(2, coluna_valor),
@@ -373,7 +387,7 @@ def criar_tabela_dinamica(
 
         campo_lote = (
             tabela_dinamica.PivotFields(
-                next(str(planilha_excel.Cells(1, i).Value) for i in range(1, ultima_coluna + 1) if normalizar_titulo(planilha_excel.Cells(1, i).Value) == normalizar_titulo("N° Lote de Pagamento"))
+                next(str(cabecalhos[i-1]) for i in range(1, ultima_coluna + 1) if normalizar_titulo(cabecalhos[i-1]) == normalizar_titulo("N° Lote de Pagamento"))
             )
         )
 
@@ -437,8 +451,7 @@ def criar_tabela_dinamica(
                 SaveChanges=False
             )
 
-        if excel is not None:
-            excel.Quit()
+        print(f"Tempo da dinâmica {Path(caminho_arquivo).name}: {time.perf_counter()-inicio:.2f}s", flush=True)
 
 
 LIMITE_CAMINHO = 240
@@ -588,7 +601,12 @@ def processar_empresa(empresa, caminho):
     finally:
         wb.close()
     for descricao, linhas in grupos.items():
+        if not linhas:
+            print(f"Nenhum lote novo encontrado para: {descricao} (sem documentos na extração)")
+            continue
+        inicio_historico = time.perf_counter()
         historico = obter_lotes_ja_extraidos(descricao)
+        print(f"Histórico {descricao}: {time.perf_counter()-inicio_historico:.2f}s", flush=True)
         novas = [linha for linha in linhas if texto(linha[lote_col-1]) not in historico]
         if not novas:
             print(f"Nenhum lote novo encontrado para: {descricao}")
@@ -646,8 +664,19 @@ def processar_empresa(empresa, caminho):
     )
 
 
-for empresa, caminho in (("1010", arquivo_1010), ("1013", arquivo_1013)):
-    if empresa in EMPRESAS:
-        processar_empresa(empresa, caminho)
+inicio_processamento = time.perf_counter()
+try:
+    for empresa, caminho in (("1010", arquivo_1010), ("1013", arquivo_1013)):
+        if empresa in EMPRESAS:
+            inicio_empresa = time.perf_counter()
+            processar_empresa(empresa, caminho)
+            print(f"Tempo empresa {empresa}: {time.perf_counter()-inicio_empresa:.2f}s", flush=True)
+finally:
+    if excel_compartilhado is not None:
+        try:
+            excel_compartilhado.Quit()
+        finally:
+            excel_compartilhado = None
+    print(f"Tempo total do processamento Excel: {time.perf_counter()-inicio_processamento:.2f}s", flush=True)
 
 print("PROCESSO DE CONFIGURAÇÃO DO EXCEL FINALIZADO.")
