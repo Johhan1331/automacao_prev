@@ -192,7 +192,7 @@ def reforcar_foco_sap():
         print(f"Aviso: não foi possível solicitar foco SAP: {erro.msg}", flush=True)
 
 
-def transferir_tipos_documento():
+def transferir_tipos_documento(empresa):
     seletor = (By.CSS_SELECTOR, '[role="button"][aria-label="Transferir (F8)"], [role="button"][title="Transferir (F8)"]')
     campo_janela = (By.ID, "M1:46:1:2B256:1[2,2]_c")
 
@@ -207,21 +207,22 @@ def transferir_tipos_documento():
             return False
 
     for tentativa in range(1, 4):
-        print(f"Transferindo tipos de documento (tentativa {tentativa}/3)...", flush=True)
+        print(f"{empresa}: Transferindo tipos de documento (tentativa {tentativa}/3)...", flush=True)
+        reforcar_foco_sap()
         try:
             if tentativa > 1 and janela_fechada(driver):
                 break
-            clicar_sap(seletor, "transferir tipos de documento", timeout=15, via_javascript=(tentativa == 2))
+            clicar_sap(seletor, f"{empresa}: transferir tipos de documento", timeout=15, via_javascript=(tentativa == 2), registrar=True, via_acoes=(tentativa == 3))
             WebDriverWait(driver, 12, poll_frequency=0.5).until(janela_fechada)
             break
         except TimeoutException:
             if tentativa == 3:
                 raise TimeoutException("A janela de seleção múltipla não confirmou a transferência após 3 tentativas.")
             print("Transferência ainda não confirmada; tentando novamente.", flush=True)
-    print("Tipos de documento transferidos!", flush=True)
+    print(f"{empresa}: Tipos de documento transferidos! Janela fechada.", flush=True)
 
 
-def clicar_sap(locator, descricao, timeout=30, via_javascript=False):
+def clicar_sap(locator, descricao, timeout=30, via_javascript=False, registrar=False, via_acoes=False):
     reforcar_foco_sap()
     locators = locator if isinstance(locator, list) else [locator]
     prazo = time.monotonic() + timeout
@@ -255,8 +256,13 @@ def clicar_sap(locator, descricao, timeout=30, via_javascript=False):
                 "arguments[0].scrollIntoView({block: 'center'});",
                 botao
             )
+            reforcar_foco_sap()
+            if registrar:
+                print(f"{descricao}: botão identificado; id={botao.get_attribute('id')}; foco DOM={driver.execute_script('return document.hasFocus()')}", flush=True)
             try:
-                if via_javascript:
+                if via_acoes:
+                    ActionChains(driver).move_to_element(botao).click().perform()
+                elif via_javascript:
                     driver.execute_script("arguments[0].click();", botao)
                 else:
                     botao.click()
@@ -266,6 +272,8 @@ def clicar_sap(locator, descricao, timeout=30, via_javascript=False):
             ):
                 driver.execute_script("arguments[0].click();", botao)
 
+            if registrar:
+                print(f"{descricao}: clique enviado; aguardando confirmação.", flush=True)
             return
         except (
             ElementClickInterceptedException,
@@ -671,6 +679,8 @@ else:
 # ABRIR ZCD011 - EMPRESA 1010
 # ============================================================
 
+inicio_empresa_sap = time.perf_counter()
+
 clicar_sap(
     (
         By.CSS_SELECTOR,
@@ -783,7 +793,7 @@ for i, valor in enumerate(tipos_documento):
 
 # TRANSFERIR
 
-transferir_tipos_documento()
+transferir_tipos_documento(EMPRESA)
 
 
 # ============================================================
@@ -896,6 +906,7 @@ def exportar_relatorio_1010():
 
 
 arquivo_exportado_1010 = exportar_relatorio_1010()
+print(f"Tempo SAP empresa {EMPRESA}: {time.perf_counter()-inicio_empresa_sap:.2f}s", flush=True)
 
 if len(EMPRESAS) == 1:
     print(
@@ -912,6 +923,7 @@ if len(EMPRESAS) == 1:
 # VOLTAR PARA HOME
 # ============================================================
 
+inicio_empresa_sap = time.perf_counter()
 print("Iniciando retorno à ZCD011 para a empresa 1013...")
 ultimo_erro = None
 for tentativa in range(1, 4):
@@ -1037,7 +1049,7 @@ for i, valor in enumerate(tipos_documento):
 
 # TRANSFERIR
 
-transferir_tipos_documento()
+transferir_tipos_documento("1013")
 
 # ============================================================
 # BLOQUEIO DE COMPENSAÇÃO
@@ -1079,6 +1091,7 @@ def exportar_relatorio_1013():
 
 
 arquivo_exportado_1013 = exportar_relatorio_1013()
+print(f"Tempo SAP empresa 1013: {time.perf_counter()-inicio_empresa_sap:.2f}s", flush=True)
 
 if arquivo_exportado_1010 is None and arquivo_exportado_1013 is None:
     print("Nenhum documento disponível para pagamento nas empresas selecionadas.")

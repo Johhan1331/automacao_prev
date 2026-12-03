@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
+import re
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -467,7 +469,13 @@ class Aplicacao:
         self._registrar(f"Concluído: {script.name}")
         return saida
 
+    @staticmethod
+    def _formatar_tempo(segundos):
+        minutos, centesimos = divmod(round(segundos * 100), 6000)
+        return f"{minutos} min {centesimos / 100:05.2f} s"
+
     def _executar(self):
+        inicio_total = time.perf_counter()
         inicio_execucao = datetime.now()
         hoje = date.today()
         data_pasta = hoje
@@ -514,6 +522,9 @@ class Aplicacao:
             self._configurar_log(pasta_manha)
             self._registrar("Início da automação")
             empresas_sem_dados = set()
+            tempos = {}
+            tempos_empresas = {}
+            excel_ignorado = False
             for etapa in etapas:
                 if (
                     etapa.name == "config_excel.py"
@@ -523,9 +534,17 @@ class Aplicacao:
                         "SEM DADOS PARA AS EMPRESAS SELECIONADAS; "
                         "ENCERRANDO A AUTOMAÇÃO SEM EXECUTAR CONFIG_EXCEL.PY."
                     )
+                    excel_ignorado = True
                     continue
 
+                inicio_etapa = time.perf_counter()
                 saida = self._executar_script(etapa, ambiente)
+                tempos[etapa.name] = time.perf_counter() - inicio_etapa
+                self._registrar(f"Duração de {etapa.name}: {self._formatar_tempo(tempos[etapa.name])}")
+                for linha in saida:
+                    match = re.fullmatch(r"Tempo (?:SAP empresa|empresa) (1010|1013): ([0-9.]+)s", linha.strip())
+                    if match:
+                        tempos_empresas[(etapa.name, match[1])] = float(match[2])
                 if etapa.name == "extracao_sap.py":
                     texto_saida = "".join(saida)
                     if "NÃO HÁ DOCUMENTOS NA EMPRESA 1010" in texto_saida:
@@ -536,6 +555,27 @@ class Aplicacao:
                         if f"[SEM DADOS] Empresa {empresa}:" in texto_saida:
                             empresas_sem_dados.add(empresa)
 
+            total = time.perf_counter() - inicio_total
+            sap = tempos.get("extracao_sap.py", 0)
+            excel = tempos.get("config_excel.py", 0)
+            preparacao = sum(tempos.get(nome, 0) for nome in ("abrir_pasta.py", "copiar_planilha.py"))
+            self._registrar("========== RESUMO DOS TEMPOS ==========")
+            self._registrar(f"Preparação das pastas e planilha: {self._formatar_tempo(preparacao)}")
+            for nome, titulo in (("extracao_sap.py", "SAP"), ("config_excel.py", "Excel")):
+                for empresa in empresas_selecionadas:
+                    valor = tempos_empresas.get((nome, empresa))
+                    if nome == "config_excel.py" and empresa in empresas_sem_dados:
+                        detalhe = "sem documentos"
+                    elif valor is not None:
+                        detalhe = self._formatar_tempo(valor)
+                    else:
+                        detalhe = "não medido"
+                    self._registrar(f"{titulo} - Empresa {empresa}: {detalhe}")
+                detalhe = "não executado (sem documentos)" if nome == "config_excel.py" and excel_ignorado else self._formatar_tempo(tempos.get(nome, 0))
+                self._registrar(f"Tempo total {titulo}: {detalhe}")
+            self._registrar(f"Tempo SAP + Excel: {self._formatar_tempo(sap + excel)}")
+            self._registrar(f"Tempo total da automação: {self._formatar_tempo(total)}")
+            self._registrar("=======================================")
             self._registrar("AUTOMAÇÃO FINALIZADA COM SUCESSO")
             self.janela.after(0, self.status.set, "Automação finalizada com sucesso.")
         except AutomacaoCancelada:
